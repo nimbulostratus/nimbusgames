@@ -4,6 +4,37 @@
     <meta charset="UTF-8">
     <title>Cube Dash</title>
     <style>
+		canvas {
+			filter: contrast(1.06) saturate(1.1);
+			border-radius: 18px;
+		}
+		
+		#gameCanvas {
+			position: fixed;
+			top: 50%;
+			left: 50%;
+			transform: translate(-50%, -50%);
+			width: min(100vw, calc(100vh * (4 / 3)));
+			height: min(100vh, calc(100vw * (3 / 4)));
+			opacity: 0;
+			z-index: 2;
+			cursor: default;
+		}
+	
+		#crtCanvas {
+			position: fixed;
+			top: 50%;
+			left: 50%;
+			transform: translate(-50%, -50%);
+			width: min(100vw, calc(100vh * (4 / 3)));
+			height: min(100vh, calc(100vw * (3 / 4)));
+			border-radius: 18px;
+			border: 2px solid #333;
+			box-shadow: 0 0 25px rgba(0, 0, 0, 0.8);
+			pointer-events: none;
+			z-index: 1;
+		}
+		
         body {
             margin: 0;
             background-color: #121212;
@@ -13,6 +44,7 @@
             height: 100vh;
             overflow: hidden;
         }
+		
         canvas {
             box-shadow: 0 0 25px rgba(0, 0, 0, 0.8);
             border: 2px solid #333;
@@ -47,7 +79,8 @@
 <body>
     <button id="fullscreenBtn" onclick="toggleFullscreen()">⛶ FULLSCREEN (F)</button>
     <canvas id="gameCanvas" width="800" height="600"></canvas>
-
+	<canvas id="crtCanvas" width="800" height="600"></canvas>
+	
     <script>
         const canvas = document.getElementById("gameCanvas");
         const ctx = canvas.getContext("2d");
@@ -93,18 +126,40 @@
 			});
 		}
         function keyUpMethod(fn) { window.addEventListener("keyup", fn); }
+		
+		function getCurvedCanvasCoords(e) {
+			const rect = canvas.getBoundingClientRect();
+			let u = (e.clientX - rect.left) / rect.width;
+			let v = (e.clientY - rect.top) / rect.height;
 
-        function mouseClickMethod(fn) {
-            canvas.addEventListener("click", (e) => {
-                const rect = canvas.getBoundingClientRect();
-                const scaleX = canvas.width / rect.width;
-                const scaleY = canvas.height / rect.height;
-                fn({
-                    getX: () => (e.clientX - rect.left) * scaleX,
-                    getY: () => (e.clientY - rect.top) * scaleY
-                });
-            });
-        }
+			// Only apply barrel distortion if the WebGL CRT filter is active
+			const crt = document.getElementById("crtCanvas");
+			if (crt && crt.style.display !== "none") {
+				let cx = u * 2.0 - 1.0;
+				let cy = v * 2.0 - 1.0;
+				let r2 = cx * cx + cy * cy;
+				let k = 0.05; // Matches barrel(vUv, 0.05) in the fragment shader
+				cx *= 1.0 + k * r2;
+				cy *= 1.0 + k * r2;
+				u = cx * 0.5 + 0.5;
+				v = cy * 0.5 + 0.5;
+			}
+	
+			return {
+				x: u * canvas.width,
+				y: v * canvas.height
+				};
+			}
+		
+		function mouseClickMethod(fn) {
+			canvas.addEventListener("click", (e) => {
+				const pos = getCurvedCanvasCoords(e);
+				fn({
+					getX: () => pos.x,
+					getY: () => pos.y
+				});
+			});
+		}
 
         class GObject {
             constructor() { this.x = 0; this.y = 0; this.color = "black"; this.layer = 1; }
@@ -152,15 +207,121 @@
                 ctx.fillText(this.text, this.x, this.y);
             }
         }
+		
+		let _crtRender = () => {};
 
-        // Render loop that sorts by .layer just like CodeHS
-        function _renderLoop() {
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            const sorted = [..._objects].sort((a, b) => (a.layer || 0) - (b.layer || 0));
-            for (const obj of sorted) obj.draw();
-            requestAnimationFrame(_renderLoop);
-        }
-        requestAnimationFrame(_renderLoop);
+		function initWebGLCrt() {
+			const out = document.getElementById("crtCanvas");
+			const gl = out && out.getContext("webgl", { antialias: false, alpha: false });
+			if (!gl) {
+				canvas.style.opacity = "1";
+				if (out) out.style.display = "none";
+				return;
+			}
+
+			const vertSrc = `
+				attribute vec2 aPos;
+				varying vec2 vUv;
+				void main() {
+					vUv = aPos * 0.5 + 0.5;
+					gl_Position = vec4(aPos, 0.0, 1.0);
+				}
+			`;
+
+			const fragSrc = `
+				precision mediump float;
+				varying vec2 vUv;
+				uniform sampler2D uTex;
+				uniform vec2 uRes;
+
+				vec2 barrel(vec2 uv, float k) {
+					vec2 c = uv * 2.0 - 1.0;
+					float r2 = dot(c, c);
+					c *= 1.0 + k * r2;
+					return c * 0.5 + 0.5;
+				}
+
+				void main() {
+					vec2 uv = barrel(vUv, 0.05);
+					if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+						gl_FragColor = vec4(0.03, 0.03, 0.03, 1.0);
+						return;
+					}
+
+					float fringe = 0.0011;
+					float r = texture2D(uTex, vec2(uv.x - fringe, uv.y)).r;
+					float g = texture2D(uTex, uv).g;
+					float b = texture2D(uTex, vec2(uv.x + fringe, uv.y)).b;
+					vec3 col = vec3(r, g, b);
+
+					float scan = 0.90 + 0.10 * sin(uv.y * uRes.y * 3.14159);
+					col *= scan;
+
+					float mask = mod(gl_FragCoord.x, 3.0);
+					vec3 grille = mask < 1.0 ? vec3(1.04, 0.96, 0.96)
+								: mask < 2.0 ? vec3(0.96, 1.04, 0.96)
+											: vec3(0.96, 0.96, 1.04);
+					col *= grille;
+
+					vec2 edge = uv * (1.0 - uv);
+					float vig = clamp(pow(edge.x * edge.y * 16.0, 0.22), 0.0, 1.0);
+					col *= mix(0.65, 1.0, vig);
+
+					gl_FragColor = vec4(col, 1.0);
+				}
+			`;
+
+			function compile(type, src) {
+				const sh = gl.createShader(type);
+				gl.shaderSource(sh, src);
+				gl.compileShader(sh);
+				return sh;
+			}
+
+			const prog = gl.createProgram();
+			gl.attachShader(prog, compile(gl.VERTEX_SHADER, vertSrc));
+			gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fragSrc));
+			gl.linkProgram(prog);
+			gl.useProgram(prog);
+
+			const buf = gl.createBuffer();
+			gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+			gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+			const aPos = gl.getAttribLocation(prog, "aPos");
+			gl.enableVertexAttribArray(aPos);
+			gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+			const tex = gl.createTexture();
+			gl.bindTexture(gl.TEXTURE_2D, tex);
+			gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+			const uRes = gl.getUniformLocation(prog, "uRes");
+
+			_crtRender = () => {
+				if (out.width !== canvas.width || out.height !== canvas.height) {
+					out.width = canvas.width;
+					out.height = canvas.height;
+				}
+				gl.viewport(0, 0, out.width, out.height);
+				gl.uniform2f(uRes, out.width, out.height);
+				gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+				gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+			};
+		}
+		initWebGLCrt();
+
+		function _renderLoop() {
+			ctx.clearRect(0, 0, canvas.width, canvas.height);
+			const sorted = [..._objects].sort((a, b) => (a.layer || 0) - (b.layer || 0));
+			for (const obj of sorted) obj.draw();
+			_crtRender();
+			requestAnimationFrame(_renderLoop);
+		}
+		requestAnimationFrame(_renderLoop);
 		
 		 function toggleFullscreen() {
             const btn = document.getElementById("fullscreenBtn");
@@ -187,8 +348,8 @@ let DEBUG_LEVEL = null;
 let GAME_STATE = "TITLE";
 const TOTAL_WORLDS = 18;
 const LEVELS_PER_WORLD = 9;
-let unlockedWorlds = 1;
-let currentWorld = 1;
+let unlockedWorlds = 18;
+let currentWorld = 18;
 let uiElements = [];
 let worldButtons = [];
 
@@ -227,6 +388,33 @@ let isDash = false;
 let canDash = true;
 let isInvulnerable = false;
 let invulnBlinkInterval = null;
+let isIceFloor = false;
+let velX = 0;
+let velY = 0;
+let iceOverlay = null;
+let darknessOverlay = null;
+
+let playerShiftColor = null; // null | "cyan" | "magenta" | "yellow"
+let colorPickups = [];
+let colorGates = [];
+const SHIFT_COLORS = {
+    cyan: "deepskyblue",
+    magenta: "magenta",
+    yellow: "gold"
+};
+
+let pushBlocks = [];
+
+let portals = [];
+let portalCooldown = 0;
+const PORTAL_COLORS = { A: "dodgerblue", B: "darkorange", C: "limegreen" };
+
+let windZones = [];
+let editorWindZones = [];
+let activeWindIdx = -1;
+let editorLastWindSpeed = 1.6;
+let editorLastWindDir = "R";
+let windDragState = null; // { c, r } while dragging a wind box
 
 // Holds variables for HP.
 let hpText, timeText;
@@ -247,7 +435,12 @@ let levels = [
 	W6L1, W6L2, W6L3, W6L4, W6L5, W6L6, W6L7, W6L8, W6L9,
 	W7L1, W7L2, W7L3, W7L4, W7L5, W7L6, W7L7, W7L8, W7L9,
 	W8L1, W8L2, W8L3, W8L4, W8L5, W8L6, W8L7, W8L8, W8L9,
-	W9L1, W9L2, W9L3, W9L4, W9L5, W9L6, W9L7, W9L8, W9L9
+	W9L1, W9L2, W9L3, W9L4, W9L5, W9L6, W9L7, W9L8, W9L9,
+    W10L1, W10L2, W10L3, W10L4, W10L5, W10L6, W10L7, W10L8, W10L9,
+	W11L1, W11L2, W11L3, W11L4, W11L5, W11L6, W11L7, W11L8, W11L9,
+	W12L1, W12L2, W12L3, W12L4, W12L5, W12L6, W12L7, W12L8, W12L9,
+	W13L1, W13L2, W13L3, W13L4, W13L5, W13L6, W13L7, W13L8, W13L9,
+	W14L1, W14L2, W14L3, W14L4, W14L5, W14L6, W14L7, W14L8, W14L9
     ];
 let hazardWall = null;
 let hazardWallSpeed = 0;
@@ -261,6 +454,7 @@ let editorCannons = [];
 let activeCannonIdx = -1;
 let activeCycleType = null; // "laser" | "cannon"
 let editorLastCannonInterval = 1500;
+let tutorialTexts = [];
 
 const TILE_SIZE = 40;
 
@@ -286,6 +480,23 @@ let pauseButtons = [];
 let timeFreezeTimeout = null;
 let speedBoostTimeout = null;
 
+let playerSize = PLAYER_SIZE;
+let isShrunk = false;
+let shrinkTimeout = null;
+
+let isPhasing = false;
+let phaseTimeout = null;
+
+let hasShield = false;
+let shieldRing = null;
+
+let isPrecision = false;
+let precisionTimeout = null;
+
+let editorMenuScrollDrag = false;
+let editorSliderDrag = false;
+let suppressEditorClick = false;
+
 // Colors for all the objects on screen and how they change throughout the game.
 const WORLD_THEMES = {
     1:  { name: "Canyon",      bg: "sienna",           wall: "saddlebrown",    player: "peru",           door: "chocolate",        gui: "moccasin" },
@@ -310,6 +521,354 @@ const WORLD_THEMES = {
 
 const DEFAULT_THEME = { bg: "sienna", wall: "saddlebrown", player: "peru", door: "chocolate", gui: "moccasin" };
 
+let audioCtx = null;
+let beatNode = null;
+let beatGain = null;
+let beatFn = null;
+let beatMode = "byte";   // "byte" (0..255) | "float" (-1.0..1.0)
+let beatRate = 8000;     // Sample rate in Hz
+let beatPhase = 0;
+let beatMuted = false;
+
+const WORLD_BEATS = {
+    1: { mode: "byte", rate: 8000, gain: 1.0, code: "p=1.0,(12/p*t&t>>8|9/p*t&t>>4|15/p*t&t>>4)|((t**9)%64)+(4e7/(t*2%4096+(t%8192)))*!(t>>10&3)" },
+    2: {
+        mode: "float",
+        rate: 44100,
+        gain: 1.0,
+        code: `t || (
+	\x60
+	tuning = 452,
+	EDO = 12,
+
+
+	filtCutBuf = [],
+	filtResBuf = [],
+	combAPBuf = [],
+
+	btf = k => k % 256 / 128 - 1,
+
+	rv = x => 2 * x - 1,
+
+	cCA = (x, y, z = 0) => x.charCodeAt(y) - z,
+
+	note = (x, M, X, y, z) => tuning / 440 * 27.5 * 2 ** ((M ? cCA(X, y, z) : x) / EDO) / 187.5 * ! (M ? X[y] === " " : 0),
+
+	itrp = (x, y) => ! (x[y] === " "), 
+
+	lp = (inp, cut, res, iter, resfb) => {
+		y = inp;
+		for (i = 0; i < iter; ++i) {
+			count = counter ++;
+			filtCutBuf[count] ??= filtResBuf[count] ??= 0;
+			filtResBuf[count] *= resfb;
+			res == 0 ? (filtCutBuf[count] += (y - filtCutBuf[count]) * cut) :
+				(filtCutBuf[count] += filtResBuf[count] += (y - filtCutBuf[count] - filtResBuf[count] * res) * cut);
+			y = filtCutBuf[count]
+		}
+		return y
+	},
+
+	hp = (inp, cut, res, iter, resfb) => {
+		return inp - lp(inp, cut, res, iter, resfb)
+	},
+
+	comb_ap = (t, inp, mode, len, gain, fb, mod_vol, mod_func, cancel_k) => {
+		count = counter ++;
+		modulo = count + (t + 128 * mod_vol - round(mod_func)) % len;
+		combAPBuf[modulo] ??= 0;
+		y = mode ? combAPBuf[modulo] * fb - gain * inp : inp + combAPBuf[modulo] * fb;
+		t % 1 ? 0 : combAPBuf[count + t % len] = mode ? inp + y * gain : y * gain;
+		counter += len;
+		return y + inp * cancel_k
+	},
+
+	reverb = (t, inp, gain_diff, gain_del, feedback, del_k, diff_iter, del_iter, diff_val, diff_sub, del_val, del_sub, mod_vol, mod_speed, mod_sub, mod_func = x => x, filter = y => y, dry, wet) => {
+		out = out_2 =  0;
+		for (diff_i = 0; diff_i < diff_iter; ++ diff_i) {
+			out += comb_ap(t, inp, 1, diff_val - diff_sub * diff_i, gain_diff, feedback, 0, 0, gain_diff)
+		};
+		for (del_i = 0; del_i < del_iter; ++ del_i) {
+			out_2 += comb_ap(t, diff_iter > 0 ? out : inp, 0, del_val - del_sub * del_i, gain_del, feedback, 1, mod_func(mod_speed - mod_sub) * mod_vol, del_k)
+		};
+		return hp(filter(out_2) * wet + inp * dry, .005, 0, 1, 0)
+	},
+
+	chorus = (t, inp, len, gain, mod, cncl) => {
+		return comb_ap(t, hp(inp, .005, 0, 1, 0), 0, len, gain, 1, 1, mod, 0) + cncl * inp
+	},
+
+	soft = (inp, assym) => {
+		return tanh(inp + assym)
+	},
+
+	adsr = (t, len, a, d, s, r) => {
+		_a = min((t / 256 * len % 1) * (1 / a), 1);
+		_d = max((((len * t + (256 - (256 * a))) / 256 % 1) * - (1 / d)) + 1, s);
+		_ad = (_a >= 1 ? 0 : _a) + (_d == s ? 0 : _d);
+		return (_ad + (_ad != 0 ? 0 : 1) * min((-(len * t) % 256 / 256 + 1) * (1 / r), s)) || s
+	},
+
+	osc = (t, f, type, d, w, d_a, d_b, d_f = X => X) => {
+		TYPE = f => type === "sin" ? sin(t * f * PI / 128) : type === "tri" ? rv(abs(btf(t * f))) : type === "saw" ? btf(t * f) : type === "pul" ? rv(t * f % 256 > d) : type === "wvtab" ? rv(cCA(w, t * f * w.length / 256 % w.length, 48) / 128 * 64 / 39) : 0;
+		return btf(t * f) == -1 ? 0 : (d_a && (TYPE(f + d_b * d_f(d_a - 1)) + osc(t, f, type, d, w, d_a - 1, d_b, X => d_f(X))))
+	},
+
+	R = random,
+
+	tr = 0,
+
+
+	bass = synth1 = ch1 = ch2 = ch3 = ch4 = ch5 = synth2 = 0,
+
+	saw = (t, x, a) => osc(t, 1, "saw", 0, 0, a, x, _ => sin(2 * _)) / 3,
+
+	synth_1 = t => soft(sin(t * PI / 128 + osc(t, 1, "sin", 0, 0, 1, 0) / 4), 0)
+	\x60
+	),
+
+    counter = 0,
+    BPM = 60,
+    BPM /= 45000,
+    T = tr ++ * BPM,
+    I = T / 128,
+
+	bass += lp(note(0, 1, "cegg", ~~ I % 4, 96), .0003, 0, 1, 0),
+	synth1 += note(0, 1, "cgjnoscgeilqsueigjnsuvgjgjnsvzng", ~~ (I * 8) % 32, 60),
+	ch1 += note(0, 1, "cbee", ~~ I % 4, 60),
+	ch2 += note(0, 1, "gegg", ~~ I % 4, 60),
+	ch3 += note(0, 1, "jijj", ~~ I % 4, 60),
+	ch4 += note(0, 1, "nlnn", ~~ I % 4, 60),
+	ch5 += note(0, 1, "qnsu", ~~ I % 4, 60),
+	synth2 += note(0, 1, S2_ar = " njg", S2_t = ~~ I % 4, 48),
+
+	[.99, 1.01].map(X => soft((soft(lp(saw(bass, .01 * X, 3) * 1.3 + saw(2 * bass, .01 * X, 3), .003, 1, 1, .9) * .7, 0) + reverb(t, synth_1(synth1) * lp(adsr(I, 2048, .2, 1, .2, 0), .01, 0, 1, 0) * 1.2 + synth_1(synth2 + sin(t * PI / 12800 * X) * 128) * adsr(I, 256, 1, .001, 0, 0) * itrp(S2_ar, S2_t) * .65, .87, .87, 1, -.87, 2, 3, 5125, 901, 8645, 500, 1, 5e4, 1000, x => sin(1 / x * t * PI + 100 * X - 100) * 36, y => y, .4, .15) * .9 + chorus(t, lp([ch1, ch2, ch3, ch4, ch5].map(x => saw(x, .006, 2)).reduce((x, i) => x + i) / 5, .004, 1, 1, .9), 12288, .9, sin(t * PI / 32e3 * X) * 64, -.6) * 1.1) * .6 + lp(rv(R()), .005, 0, 1, 0), 0))`
+    },
+};
+
+let beatWorkletReady = null;
+
+function initBeatWorklet() {
+    if (beatWorkletReady) return beatWorkletReady;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return Promise.resolve(false);
+
+    audioCtx = new AC();
+    beatGain = audioCtx.createGain();
+    beatGain.gain.value = beatMuted ? 0 : 0.45;
+    beatGain.connect(audioCtx.destination);
+
+    // Compiles a formula in an isolated scope so variables like "hp" never overwrite game globals
+    const buildFormulaCode = `
+        function makeBeatFn(code) {
+            const norm = code.replace(/\\bt\\s*\\|\\|\\s*\\(\\s*\`([\\s\\S]*?)\`\\s*\\)/g, "t || ($1)");
+            const sandbox = \`
+                let tuning, EDO, filtCutBuf, filtResBuf, combAPBuf, btf, rv, cCA, note, itrp,
+                    lp, hp, comb_ap, reverb, chorus, soft, adsr, osc, R, tr, bass, synth1,
+                    ch1, ch2, ch3, ch4, ch5, synth2, saw, synth_1, counter, BPM, T, I,
+                    S2_ar, S2_t, TYPE, y, i, count, modulo, out, out_2, diff_i, del_i,
+                    _a, _d, _ad, p, q, r, s, u, v, w, x, z, a, b, c, d, e, f, g, h, k, l, m, n, o;
+                return function(t) {
+                    return (\n\` + norm + \`\n);
+                };
+            \`;
+            return new Function(
+                "sin","cos","tan","tanh","sinh","cosh","asin","acos","atan","atan2",
+                "abs","floor","ceil","round","trunc","sign","min","max","sqrt","cbrt",
+                "pow","exp","log","log2","log10","PI","E","random",
+                sandbox
+            )(
+                Math.sin, Math.cos, Math.tan, Math.tanh, Math.sinh, Math.cosh,
+                Math.asin, Math.acos, Math.atan, Math.atan2, Math.abs, Math.floor,
+                Math.ceil, Math.round, Math.trunc, Math.sign, Math.min, Math.max,
+                Math.sqrt, Math.cbrt, Math.pow, Math.exp, Math.log, Math.log2,
+                Math.log10, Math.PI, Math.E, Math.random
+            );
+        }
+    `;
+
+    const workletCode = buildFormulaCode + `
+        class BeatProcessor extends AudioWorkletProcessor {
+            constructor() {
+                super();
+                this.fn = null;
+                this.mode = "byte";
+                this.rate = 8000;
+                this.phase = 0;
+                this.lastT = -1;
+                this.lastL = 0;
+                this.lastR = 0;
+                this.paused = false;
+
+                this.port.onmessage = (e) => {
+                    const msg = e.data;
+                    if (msg.type === "set") {
+                        try {
+                            this.fn = makeBeatFn(msg.code);
+                        } catch (err) {
+                            console.error("Worklet formula error:", err);
+                            this.fn = null;
+                        }
+                        this.mode = msg.mode === "float" ? "float" : "byte";
+                        this.rate = Math.max(1000, Math.min(48000, msg.rate || 8000));
+                        this.phase = 0;
+                        this.lastT = -1;
+                        this.lastL = 0;
+                        this.lastR = 0;
+                    } else if (msg.type === "stop") {
+                        this.fn = null;
+                    } else if (msg.type === "pause") {
+                        this.paused = !!msg.paused;
+                    }
+                };
+            }
+
+            process(inputs, outputs) {
+                const out = outputs[0];
+                const outL = out[0];
+                const outR = out[1] || out[0];
+
+                if (!this.fn || this.paused) {
+                    outL.fill(0);
+                    if (out[1]) outR.fill(0);
+                    return true;
+                }
+
+                const step = this.rate / sampleRate;
+                const isFloat = this.mode === "float";
+
+                for (let i = 0; i < outL.length; i++) {
+                    const t = this.phase | 0;
+                    if (t !== this.lastT) {
+                        this.lastT = t;
+                        const val = this.fn(t);
+
+                        let rawL = Array.isArray(val) ? val[0] : val;
+                        let rawR = Array.isArray(val) ? val[1] : rawL;
+                        if (!Number.isFinite(rawL)) rawL = 0;
+                        if (!Number.isFinite(rawR)) rawR = 0;
+
+                        if (isFloat) {
+                            this.lastL = rawL < -1 ? -1 : (rawL > 1 ? 1 : rawL);
+                            this.lastR = rawR < -1 ? -1 : (rawR > 1 ? 1 : rawR);
+                        } else {
+                            this.lastL = ((rawL & 255) / 127.5) - 1.0;
+                            this.lastR = ((rawR & 255) / 127.5) - 1.0;
+                        }
+                    }
+                    outL[i] = this.lastL;
+                    if (out[1]) outR[i] = this.lastR;
+                    this.phase += step;
+                }
+                return true;
+            }
+        }
+        registerProcessor("beat-processor", BeatProcessor);
+    `;
+
+    const blob = new Blob([workletCode], { type: "application/javascript" });
+    const url = URL.createObjectURL(blob);
+
+    beatWorkletReady = audioCtx.audioWorklet.addModule(url).then(() => {
+        URL.revokeObjectURL(url);
+        beatNode = new AudioWorkletNode(audioCtx, "beat-processor", {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2]
+        });
+        beatNode.connect(beatGain);
+        return true;
+    }).catch(() => {
+        URL.revokeObjectURL(url);
+        const makeBeatFn = new Function(buildFormulaCode + " return makeBeatFn;")();
+        let fbFn = null, fbMode = "byte", fbRate = 8000, fbPhase = 0, fbLastT = -1, fbL = 0, fbR = 0, fbPaused = false;
+
+        const sp = audioCtx.createScriptProcessor(4096, 0, 2);
+        sp.onaudioprocess = (e) => {
+            const outL = e.outputBuffer.getChannelData(0);
+            const outR = e.outputBuffer.getChannelData(1);
+            if (!fbFn || fbPaused) { outL.fill(0); outR.fill(0); return; }
+            const step = fbRate / audioCtx.sampleRate;
+            const isFloat = fbMode === "float";
+            for (let i = 0; i < outL.length; i++) {
+                const t = fbPhase | 0;
+                if (t !== fbLastT) {
+                    fbLastT = t;
+                    const val = fbFn(t);
+                    let rawL = Array.isArray(val) ? val[0] : val;
+                    let rawR = Array.isArray(val) ? val[1] : rawL;
+                    if (!Number.isFinite(rawL)) rawL = 0;
+                    if (!Number.isFinite(rawR)) rawR = 0;
+                    if (isFloat) {
+                        fbL = rawL < -1 ? -1 : (rawL > 1 ? 1 : rawL);
+                        fbR = rawR < -1 ? -1 : (rawR > 1 ? 1 : rawR);
+                    } else {
+                        fbL = ((rawL & 255) / 127.5) - 1.0;
+                        fbR = ((rawR & 255) / 127.5) - 1.0;
+                    }
+                }
+                outL[i] = fbL;
+                outR[i] = fbR;
+                fbPhase += step;
+            }
+        };
+        sp.connect(beatGain);
+        beatNode = {
+            port: {
+                postMessage(msg) {
+                    if (msg.type === "set") {
+                        try { fbFn = makeBeatFn(msg.code); } catch (e) { fbFn = null; }
+                        fbMode = msg.mode === "float" ? "float" : "byte";
+                        fbRate = Math.max(1000, Math.min(48000, msg.rate || 8000));
+                        fbPhase = 0; fbLastT = -1; fbL = 0; fbR = 0;
+                    } else if (msg.type === "stop") { fbFn = null; }
+                    else if (msg.type === "pause") { fbPaused = !!msg.paused; }
+                }
+            }
+        };
+        return true;
+    });
+
+    return beatWorkletReady;
+}
+
+function startBeat(config) {
+    if (!config || !config.code || !config.code.trim()) {
+        stopBeat();
+        return;
+    }
+
+    initBeatWorklet().then((ok) => {
+        if (!ok || !beatNode) return;
+        beatFn = true;
+        beatMode = config.mode === "float" ? "float" : "byte";
+        beatRate = Math.max(1000, Math.min(48000, parseInt(config.rate) || 8000));
+
+        const worldGain = typeof config.gain === "number" ? config.gain : 1.0;
+        beatGain.gain.value = beatMuted ? 0 : 0.45 * worldGain;
+
+        beatNode.port.postMessage({
+            type: "set",
+            code: config.code,
+            mode: beatMode,
+            rate: beatRate,
+            scale: typeof config.scale === "number" ? config.scale : 1
+        });
+        beatNode.port.postMessage({ type: "pause", paused: isPaused });
+
+        if (audioCtx.state === "suspended") {
+            audioCtx.resume();
+        }
+    });
+}
+
+function stopBeat() {
+    beatFn = null;
+    if (beatNode) {
+        beatNode.port.postMessage({ type: "stop" });
+    }
+}
+
 let bestTimes = {};
 
 function main() {
@@ -330,6 +889,24 @@ function main() {
 	keyDownMethod(playerDirCheck);
 	keyUpMethod(playerStopCheck);
 	mouseClickMethod(handleMouseClick);
+}
+
+function resetPowerUpStates() {
+	clearTimeout(shrinkTimeout);
+	isShrunk = false;
+	playerSize = PLAYER_SIZE;
+	if (player) { player.w = PLAYER_SIZE; player.h = PLAYER_SIZE; }
+	clearTimeout(phaseTimeout);
+	isPhasing = false;
+
+	hasShield = false;
+	if (shieldRing) { remove(shieldRing); shieldRing = null; }
+
+	clearTimeout(precisionTimeout);
+	isPrecision = false;
+	speedBoost = false;
+	SPEED = 3.5;
+	if (timeText) timeText.setColor(GUI_COLOR);
 }
 
 // Checks if you have any save data and pulls it from your cache.
@@ -381,6 +958,7 @@ function hideGameplayUI() {
 function titleScreen() {
     GAME_STATE = "TITLE";
     stopStopwatch();
+	stopBeat();
     clearLevel();
     hideGameplayUI();
     clearMenuUI();
@@ -460,6 +1038,7 @@ function titleScreen() {
 function showWorldSelect() {
     GAME_STATE = "WORLD_SELECT";
     stopStopwatch();
+	stopBeat();
     clearLevel();
     hideGameplayUI();
     clearMenuUI();
@@ -666,6 +1245,7 @@ window.addEventListener("blur", () => {
 function pauseGame() {
 	if ((GAME_STATE != "PLAYING" && GAME_STATE != "CUSTOM_PLAY") || isPaused) return;
     isPaused = true;
+	if (beatNode) beatNode.port.postMessage({ type: "pause", paused: true });
     stopStopwatch();
     
     // Stop active movement keys so you don't slide when unpausing
@@ -731,9 +1311,20 @@ function pauseGame() {
     makePauseBtn("WORLD SELECT", 225, "crimson", "WORLD_SELECT");
 }
 
+function addTutorialText(str, y, font = "11pt Verdana") {
+    let t = new Text(str, font);
+    t.setPosition((getWidth() - t.getWidth()) / 2, y);
+    t.setColor(GUI_COLOR);
+    t.layer = 3.5; // Above floor/walls, below HUD & pause screen
+    add(t);
+    tutorialTexts.push(t);
+    return t;
+}
+
 function resumeGame() {
     if (!isPaused) return;
     isPaused = false;
+	if (beatNode) beatNode.port.postMessage({ type: "pause", paused: false });
     for (let i = 0; i < pauseElements.length; i++) {
         remove(pauseElements[i]);
     }
@@ -775,6 +1366,8 @@ function startWorld(worldNum) {
     if (startLevelIndex >= levels.length) {
         return;
     }
+	
+	resetPowerUpStates();
     
     clearMenuUI();
     GAME_STATE = "PLAYING";
@@ -801,6 +1394,7 @@ function startWorld(worldNum) {
 	hideGameplayUI();
     initGUI();
     initPlayer();
+	startBeat(WORLD_BEATS[worldNum] || null);
     loadNextLevel();
 }
 
@@ -883,13 +1477,21 @@ function addItem(x, y, type) {
     item.setPosition(x + TILE_SIZE / 2, y + TILE_SIZE / 2);
     item.itemType = type;
     
-    if (type == "health") {
-        item.setColor("limeGreen");
-    } else if (type == "time") {
-        item.setColor("cyan");
-    } else if (type == "speed") {
-        item.setColor("yellow");
-    }
+	if (type == "health") {
+		item.setColor("limeGreen");
+	} else if (type == "time") {
+		item.setColor("cyan");
+	} else if (type == "speed") {
+		item.setColor("yellow");
+	} else if (type == "shrink") {
+		item.setColor("violet");
+	} else if (type == "phase") {
+		item.setColor("ghostwhite");
+	} else if (type == "shield") {
+		item.setColor("dodgerblue");
+	} else if (type == "precision") {
+		item.setColor("mediumspringgreen");
+	}
     add(item);
     items.push(item);
 }
@@ -933,14 +1535,299 @@ function addHazardWall(speed, startX = -TILE_SIZE) {
     hazardWallSpeed = speed;
 }
 
+// WORLD 5: HAZARD WALL
 function updateHazardWall() {
     if (hazardWall == null || timeFrozen) return;
     
-    let nextX = hazardWall.getX() + hazardWallSpeed;
+	let nextX = hazardWall.getX() + hazardWallSpeed * (isPrecision ? 0.5 : 1);
     hazardWall.setPosition(nextX, 0);
     
-    if (rectsOverlap(curPlayerX, curPlayerY, PLAYER_SIZE, PLAYER_SIZE, nextX, 0, hazardWall.getWidth(), hazardWall.getHeight())) {
+    if (rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, nextX, 0, hazardWall.getWidth(), hazardWall.getHeight())) {
         restartCurrentLevel();
+    }
+}
+
+// WORLD 10: ICE FLOOR
+function setIceFloor(enabled) {
+    isIceFloor = !!enabled;
+    velX = 0;
+    velY = 0;
+    if (iceOverlay) {
+        remove(iceOverlay);
+        iceOverlay = null;
+    }
+    if (isIceFloor) {
+        iceOverlay = new GObject();
+        iceOverlay.layer = 1.2;
+        iceOverlay.draw = function() {
+            ctx.save();
+            ctx.fillStyle = "rgba(185, 242, 255, 0.22)";
+            ctx.fillRect(0, 0, getWidth(), getHeight());
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+            ctx.lineWidth = 2;
+            for (let x = -getHeight(); x < getWidth(); x += 80) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x + getHeight(), getHeight());
+                ctx.stroke();
+            }
+            ctx.restore();
+        };
+        add(iceOverlay);
+    }
+}
+
+// WORLD 11: DARKNESS
+let darknessRadius = 0;
+
+function setDarkness(radius) {
+    darknessRadius = Math.max(0, parseInt(radius) || 0);
+    if (darknessOverlay) {
+        remove(darknessOverlay);
+        darknessOverlay = null;
+    }
+    if (darknessRadius > 0) {
+        darknessOverlay = new GObject();
+        darknessOverlay.layer = 3.8; // Below HUD (layer 4), above gameplay
+        darknessOverlay.draw = function() {
+            if (!player) return;
+            const px = player.getX() + PLAYER_SIZE / 2;
+            const py = player.getY() + PLAYER_SIZE / 2;
+            const r = darknessRadius;
+            ctx.save();
+            const grad = ctx.createRadialGradient(px, py, r * 0.45, px, py, r);
+            grad.addColorStop(0, "rgba(0, 0, 0, 0)");
+            grad.addColorStop(0.75, "rgba(0, 0, 0, 0.82)");
+            grad.addColorStop(1, "rgba(0, 0, 0, 0.97)");
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, getWidth(), getHeight());
+            ctx.restore();
+        };
+        add(darknessOverlay);
+    }
+}
+
+// WORLD 12: COLOR SHIFT
+function addColorPickup(x, y, shiftKey) {
+    const p = new Circle(TILE_SIZE / 3.2);
+    p.setPosition(x + TILE_SIZE / 2, y + TILE_SIZE / 2);
+    p.setColor(SHIFT_COLORS[shiftKey]);
+    p.shiftKey = shiftKey;
+    p.layer = 3;
+    add(p);
+    colorPickups.push(p);
+}
+
+function addColorGate(x, y, shiftKey) {
+    const g = new Rectangle(TILE_SIZE, TILE_SIZE);
+    g.setPosition(x, y);
+    g.setColor(SHIFT_COLORS[shiftKey]);
+    g.shiftKey = shiftKey;
+    g.layer = 2;
+    add(g);
+    colorGates.push(g);
+}
+
+function checkColorShift() {
+    if (!player) return;
+    for (let i = colorPickups.length - 1; i >= 0; i--) {
+        const p = colorPickups[i];
+        if (circleRectOverlap(p.getX(), p.getY(), p.getRadius(), curPlayerX, curPlayerY, playerSize, playerSize)) {
+            playerShiftColor = p.shiftKey;
+            if (!isDash && !isInvulnerable) {
+                player.setColor(SHIFT_COLORS[playerShiftColor]);
+            }
+            remove(p);
+            colorPickups.splice(i, 1);
+        }
+    }
+}
+
+// WORLD 13: PUSH BLOCKS
+function addPushBlock(x, y) {
+    const pb = new Rectangle(TILE_SIZE - 2, TILE_SIZE - 2);
+    pb.setPosition(x + 1, y + 1);
+    pb.setColor("peru");
+    pb.layer = 2.4;
+    pb.draw = function() {
+        ctx.fillStyle = WALL_COLOR;
+        ctx.fillRect(this.x, this.y, this.w, this.h);
+        ctx.strokeStyle = GUI_COLOR;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(this.x + 2, this.y + 2, this.w - 4, this.h - 4);
+        ctx.beginPath();
+        ctx.moveTo(this.x + 5, this.y + 5);
+        ctx.lineTo(this.x + this.w - 5, this.y + this.h - 5);
+        ctx.moveTo(this.x + this.w - 5, this.y + 5);
+        ctx.lineTo(this.x + 5, this.y + this.h - 5);
+        ctx.stroke();
+    };
+    add(pb);
+    pushBlocks.push(pb);
+}
+
+function isSolidForBox(bx, by, bw, bh, ignoreBox) {
+    if (bx < 0 || by < 0 || bx + bw > getWidth() || by + bh > getHeight()) return true;
+    for (const w of walls) {
+        if (rectsOverlap(bx, by, bw, bh, w.getX(), w.getY(), w.getWidth(), w.getHeight())) return true;
+    }
+    for (const g of colorGates) {
+        if (rectsOverlap(bx, by, bw, bh, g.getX(), g.getY(), g.getWidth(), g.getHeight())) return true;
+    }
+    for (const d of doors) {
+        if (rectsOverlap(bx, by, bw, bh, d.getX(), d.getY(), d.getWidth(), d.getHeight())) return true;
+    }
+    for (const other of pushBlocks) {
+        if (other !== ignoreBox && rectsOverlap(bx, by, bw, bh, other.getX(), other.getY(), other.getWidth(), other.getHeight())) return true;
+    }
+    return false;
+}
+
+// WORLD 14: PORTALS
+function addPortal(col, row, pairId) {
+    const cx = col * TILE_SIZE + TILE_SIZE / 2;
+    const cy = row * TILE_SIZE + TILE_SIZE / 2;
+    const color = PORTAL_COLORS[pairId] || "dodgerblue";
+    const gfx = new GObject();
+    gfx.layer = 2.2;
+    gfx.draw = function() {
+        const pulse = Math.sin(Date.now() / 180) * 2;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 13 + pulse, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.globalAlpha = 0.35;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    };
+    add(gfx);
+    portals.push({ col, row, cx, cy, pairId, gfx });
+}
+
+function updatePortals() {
+    if (portalCooldown > 0) {
+        portalCooldown -= 10;
+        return;
+    }
+    const px = curPlayerX + playerSize / 2;
+    const py = curPlayerY + playerSize / 2;
+    for (let i = 0; i < portals.length; i++) {
+        const p = portals[i];
+        if (Math.hypot(px - p.cx, py - p.cy) <= 16) {
+            const partner = portals.find((other, idx) => idx !== i && other.pairId === p.pairId);
+            if (partner) {
+                curPlayerX = partner.cx - playerSize / 2;
+                curPlayerY = partner.cy - playerSize / 2;
+                player.setPosition(curPlayerX, curPlayerY);
+                portalCooldown = 450;
+            }
+            break;
+        }
+    }
+}
+
+// WORLD 15: WIND CURRENT
+function addWindZone(c1, r1, c2, r2, dir, speed) {
+    const minC = Math.min(c1, c2), maxC = Math.max(c1, c2);
+    const minR = Math.min(r1, r2), maxR = Math.max(r1, r2);
+    const x = minC * TILE_SIZE, y = minR * TILE_SIZE;
+    const w = (maxC - minC + 1) * TILE_SIZE, h = (maxR - minR + 1) * TILE_SIZE;
+    dir = dir || "R";
+    speed = Math.max(0.2, parseFloat(speed) || 1.6);
+
+    const gfx = new GObject();
+    gfx.layer = 1.4;
+    gfx.draw = function() {
+        ctx.save();
+        ctx.fillStyle = "rgba(200, 255, 235, 0.16)";
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = "rgba(200, 255, 235, 0.35)";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+
+        ctx.beginPath();
+        ctx.rect(x, y, w, h);
+        ctx.clip();
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.38)";
+        ctx.lineWidth = 2;
+        const shift = (Date.now() * 0.08 * speed) % 40;
+        if (dir === "R" || dir === "L") {
+            const s = dir === "R" ? shift : -shift;
+            for (let yy = y + 14; yy < y + h; yy += 24) {
+                for (let xx = x - 40; xx < x + w + 40; xx += 40) {
+                    ctx.beginPath();
+                    ctx.moveTo(xx + s, yy);
+                    ctx.lineTo(xx + s + 18, yy);
+                    ctx.stroke();
+                }
+            }
+        } else {
+            const s = dir === "D" ? shift : -shift;
+            for (let xx = x + 14; xx < x + w; xx += 24) {
+                for (let yy = y - 40; yy < y + h + 40; yy += 40) {
+                    ctx.beginPath();
+                    ctx.moveTo(xx, yy + s);
+                    ctx.lineTo(xx, yy + s + 18);
+                    ctx.stroke();
+                }
+            }
+        }
+        ctx.restore();
+    };
+    add(gfx);
+    windZones.push({ minC, minR, maxC, maxR, x, y, w, h, dir, speed, gfx });
+}
+
+function updateWindBlocks() {
+    if (timeFrozen || windZones.length === 0 || pushBlocks.length === 0) return;
+    const mult = isPrecision ? 0.5 : 1;
+
+    for (let i = 0; i < pushBlocks.length; i++) {
+        const pb = pushBlocks[i];
+        let pushX = 0;
+        let pushY = 0;
+
+        for (let j = 0; j < windZones.length; j++) {
+            const wz = windZones[j];
+            if (rectsOverlap(pb.getX(), pb.getY(), pb.getWidth(), pb.getHeight(), wz.x, wz.y, wz.w, wz.h)) {
+                const spd = wz.speed * mult;
+                if (wz.dir === "R") pushX += spd;
+                else if (wz.dir === "L") pushX -= spd;
+                else if (wz.dir === "D") pushY += spd;
+                else if (wz.dir === "U") pushY -= spd;
+            }
+        }
+
+        if (pushX !== 0 || pushY !== 0) {
+            const steps = Math.max(1, Math.ceil(Math.max(Math.abs(pushX), Math.abs(pushY)) / 2));
+            const sx = pushX / steps;
+            const sy = pushY / steps;
+
+            for (let s = 0; s < steps; s++) {
+                if (sx !== 0 && !isSolidForBox(pb.getX() + sx, pb.getY(), pb.getWidth(), pb.getHeight(), pb)) {
+                    // Don't crush the player against a wall; push the player if clear
+                    const nextX = pb.getX() + sx;
+                    if (rectsOverlap(nextX, pb.getY(), pb.getWidth(), pb.getHeight(), curPlayerX, curPlayerY, playerSize, playerSize)) {
+                        curPlayerX += sx;
+                        player.setPosition(curPlayerX, curPlayerY);
+                    }
+                    pb.setPosition(nextX, pb.getY());
+                }
+                if (sy !== 0 && !isSolidForBox(pb.getX(), pb.getY() + sy, pb.getWidth(), pb.getHeight(), pb)) {
+                    const nextY = pb.getY() + sy;
+                    if (rectsOverlap(pb.getX(), nextY, pb.getWidth(), pb.getHeight(), curPlayerX, curPlayerY, playerSize, playerSize)) {
+                        curPlayerY += sy;
+                        player.setPosition(curPlayerX, curPlayerY);
+                    }
+                    pb.setPosition(pb.getX(), nextY);
+                }
+            }
+        }
     }
 }
 
@@ -1023,7 +1910,7 @@ function updateTrackObstacles() {
         let segLen = Math.hypot(bx - ax, by - ay);
         if (segLen === 0) continue;
 
-        tr.progress += tr.speed / segLen;
+		tr.progress += (tr.speed * (isPrecision ? 0.5 : 1)) / segLen;
 
         while (tr.progress >= 1) {
             tr.progress -= 1;
@@ -1155,7 +2042,7 @@ function addLaser(col, row, dir, intervalMs, activeMs, offsetMs) {
 
 function updateLasers() {
     if (timeFrozen) return;
-    const dt = 10; // matches setTimer(run, 10)
+	const dt = isPrecision ? 5 : 10; // matches setTimer(run, 10)
     const warnWindow = 350;
 
     for (let i = 0; i < lasers.length; i++) {
@@ -1166,8 +2053,8 @@ function updateLasers() {
         l.isActive = l.timer >= offDuration;
         l.isWarning = !l.isActive && l.timer >= Math.max(0, offDuration - warnWindow);
 
-        if (l.isActive && !isDash && !isInvulnerable) {
-            if (rectsOverlap(curPlayerX, curPlayerY, PLAYER_SIZE, PLAYER_SIZE, l.bx, l.by, l.bw, l.bh)) {
+        if (l.isActive && !isDash && !isInvulnerable && !isPhasing) {
+            if (rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, l.bx, l.by, l.bw, l.bh)) {
                 takeDamage();
                 break;
             }
@@ -1250,7 +2137,8 @@ function spawnCannonBullet(c) {
 
 function updateCannons() {
     if (timeFrozen) return;
-    const dt = 10; // matches setTimer(run, 10)
+	const dt = isPrecision ? 5 : 10; // matches setTimer(run, 10)
+	const mult = isPrecision ? 0.5 : 1;
 
     // 1. Advance cannon timers & fire pellets
     for (let i = 0; i < cannons.length; i++) {
@@ -1267,13 +2155,15 @@ function updateCannons() {
     // 2. Move pellets, check wall hits, and check player hits
     for (let i = cannonBullets.length - 1; i >= 0; i--) {
         let b = cannonBullets[i];
-        b.x += b.vx;
-        b.y += b.vy;
+        b.x += b.vx * mult;
+        b.y += b.vy * mult;
         b.gfx.setPosition(b.x, b.y);
 
         // Remove if off-screen or hitting a wall / locked door
         let hitWall = b.x < 0 || b.x > getWidth() || b.y < 0 || b.y > getHeight() ||
-            walls.some(w => circleRectOverlap(b.x, b.y, b.r, w.getX(), w.getY(), w.getWidth(), w.getHeight()));
+			walls.some(w => circleRectOverlap(b.x, b.y, b.r, w.getX(), w.getY(), w.getWidth(), w.getHeight())) ||
+			colorGates.some(g => circleRectOverlap(b.x, b.y, b.r, g.getX(), g.getY(), g.getWidth(), g.getHeight())) ||
+			pushBlocks.some(pb => circleRectOverlap(b.x, b.y, b.r, pb.getX(), pb.getY(), pb.getWidth(), pb.getHeight()));
 
         if (hitWall) {
             remove(b.gfx);
@@ -1282,8 +2172,8 @@ function updateCannons() {
         }
 
         // Hit player (respecting dash & invulnerability)
-        if (!isDash && !isInvulnerable &&
-            circleRectOverlap(b.x, b.y, b.r, curPlayerX, curPlayerY, PLAYER_SIZE, PLAYER_SIZE)) {
+        if (!isDash && !isInvulnerable && !isPhasing &&
+            circleRectOverlap(b.x, b.y, b.r, curPlayerX, curPlayerY, playerSize, playerSize)) {
             takeDamage();
             break;
         }
@@ -1327,6 +2217,14 @@ function initPlayer() {
     player.setColor(PLAYER_COLOR);
     add(player);
     player.layer = 3;
+	
+	player.draw = function() {
+		ctx.save();
+		if (isPhasing) ctx.globalAlpha = 0.42;
+		ctx.fillStyle = this.color;
+		ctx.fillRect(this.x, this.y, this.w, this.h);
+		ctx.restore();
+	};
     
     curPlayerX = player.getX();
     curPlayerY = player.getY();
@@ -1427,32 +2325,143 @@ function playerMove() {
         dy *= 0.7071;
     }
 
-    let steps = Math.ceil(currentSpeed / 2);
-    let stepX = (dx * currentSpeed) / steps;
-    let stepY = (dy * currentSpeed) / steps;
+    let moveX, moveY;
+    if (isIceFloor) {
+        if (isDash) {
+            if (dx !== 0 || dy !== 0) {
+                moveX = dx * currentSpeed;
+                moveY = dy * currentSpeed;
+                velX = dx * SPEED * 1.35;
+                velY = dy * SPEED * 1.35;
+            } else {
+                moveX = velX;
+                moveY = velY;
+            }
+        } else {
+            const accel = 0.14;
+            const friction = 0.965;
+            if (dx !== 0) velX += (dx * currentSpeed - velX) * accel;
+            else velX *= friction;
+
+            if (dy !== 0) velY += (dy * currentSpeed - velY) * accel;
+            else velY *= friction;
+
+            if (Math.abs(velX) < 0.05) velX = 0;
+            if (Math.abs(velY) < 0.05) velY = 0;
+            moveX = velX;
+            moveY = velY;
+        }
+    } else {
+        moveX = dx * currentSpeed;
+        moveY = dy * currentSpeed;
+    }
+
+    // Apply Wind Current force if overlapping any wind zone
+    for (let i = 0; i < windZones.length; i++) {
+        const wz = windZones[i];
+        if (rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, wz.x, wz.y, wz.w, wz.h)) {
+            const sheltered = pushBlocks.some(pb => {
+                if (!rectsOverlap(pb.getX(), pb.getY(), pb.getWidth(), pb.getHeight(), wz.x, wz.y, wz.w, wz.h)) return false;
+                if (wz.dir === "R") {
+                    return pb.getX() + pb.getWidth() <= curPlayerX + 2 &&
+                           curPlayerY + playerSize > pb.getY() && curPlayerY < pb.getY() + pb.getHeight();
+                } else if (wz.dir === "L") {
+                    return pb.getX() >= curPlayerX + playerSize - 2 &&
+                           curPlayerY + playerSize > pb.getY() && curPlayerY < pb.getY() + pb.getHeight();
+                } else if (wz.dir === "D") {
+                    return pb.getY() + pb.getHeight() <= curPlayerY + 2 &&
+                           curPlayerX + playerSize > pb.getX() && curPlayerX < pb.getX() + pb.getWidth();
+                } else if (wz.dir === "U") {
+                    return pb.getY() >= curPlayerY + playerSize - 2 &&
+                           curPlayerX + playerSize > pb.getX() && curPlayerX < pb.getX() + pb.getWidth();
+                }
+                return false;
+            });
+
+            if (!sheltered) {
+                if (wz.dir === "R") moveX += wz.speed;
+                else if (wz.dir === "L") moveX -= wz.speed;
+                else if (wz.dir === "D") moveY += wz.speed;
+                else if (wz.dir === "U") moveY -= wz.speed;
+            }
+        }
+    }
+
+    let maxAxis = Math.max(Math.abs(moveX), Math.abs(moveY));
+    let steps = Math.max(1, Math.ceil(maxAxis / 2));
+    let stepX = moveX / steps;
+    let stepY = moveY / steps;
 
     for (let s = 0; s < steps; s++) {
+        // --- HORIZONTAL STEP ---
         curPlayerX += stepX;
-        if (curPlayerX < 0) curPlayerX = 0;
-        if (curPlayerX + PLAYER_SIZE > getWidth()) curPlayerX = getWidth() - PLAYER_SIZE;
+        if (curPlayerX < 0) { curPlayerX = 0; velX = 0; }
+        if (curPlayerX + playerSize > getWidth()) { curPlayerX = getWidth() - playerSize; velX = 0; }
 
         for (let i = 0; i < walls.length; i++) {
             let w = walls[i];
-            if (rectsOverlap(curPlayerX, curPlayerY, PLAYER_SIZE, PLAYER_SIZE, w.getX(), w.getY(), w.getWidth(), w.getHeight())) {
-                if (stepX > 0) curPlayerX = w.getX() - PLAYER_SIZE;
+            if (rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, w.getX(), w.getY(), w.getWidth(), w.getHeight())) {
+                if (stepX > 0) curPlayerX = w.getX() - playerSize;
                 else if (stepX < 0) curPlayerX = w.getX() + w.getWidth();
+                velX = 0;
+            }
+        }
+        for (let i = 0; i < colorGates.length; i++) {
+            let g = colorGates[i];
+            if (g.shiftKey !== playerShiftColor &&
+                rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, g.getX(), g.getY(), g.getWidth(), g.getHeight())) {
+                if (stepX > 0) curPlayerX = g.getX() - playerSize;
+                else if (stepX < 0) curPlayerX = g.getX() + g.getWidth();
+                velX = 0;
+            }
+        }
+        for (let i = 0; i < pushBlocks.length; i++) {
+            let pb = pushBlocks[i];
+            if (rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, pb.getX(), pb.getY(), pb.getWidth(), pb.getHeight())) {
+                let nextBX = pb.getX() + stepX;
+                if (!isSolidForBox(nextBX, pb.getY(), pb.getWidth(), pb.getHeight(), pb)) {
+                    pb.setPosition(nextBX, pb.getY());
+                } else {
+                    if (stepX > 0) curPlayerX = pb.getX() - playerSize;
+                    else if (stepX < 0) curPlayerX = pb.getX() + pb.getWidth();
+                    velX = 0;
+                }
             }
         }
 
+        // --- VERTICAL STEP ---
         curPlayerY += stepY;
-        if (curPlayerY < 0) curPlayerY = 0;
-        if (curPlayerY + PLAYER_SIZE > getHeight()) curPlayerY = getHeight() - PLAYER_SIZE;
+        if (curPlayerY < 0) { curPlayerY = 0; velY = 0; }
+        if (curPlayerY + playerSize > getHeight()) { curPlayerY = getHeight() - playerSize; velY = 0; }
 
         for (let i = 0; i < walls.length; i++) {
             let w = walls[i];
-            if (rectsOverlap(curPlayerX, curPlayerY, PLAYER_SIZE, PLAYER_SIZE, w.getX(), w.getY(), w.getWidth(), w.getHeight())) {
-                if (stepY > 0) curPlayerY = w.getY() - PLAYER_SIZE;
+            if (rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, w.getX(), w.getY(), w.getWidth(), w.getHeight())) {
+                if (stepY > 0) curPlayerY = w.getY() - playerSize;
                 else if (stepY < 0) curPlayerY = w.getY() + w.getHeight();
+                velY = 0;
+            }
+        }
+        for (let i = 0; i < colorGates.length; i++) {
+            let g = colorGates[i];
+            if (g.shiftKey !== playerShiftColor &&
+                rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, g.getX(), g.getY(), g.getWidth(), g.getHeight())) {
+                if (stepY > 0) curPlayerY = g.getY() - playerSize;
+                else if (stepY < 0) curPlayerY = g.getY() + g.getHeight();
+                velY = 0;
+            }
+        }
+        for (let i = 0; i < pushBlocks.length; i++) {
+            let pb = pushBlocks[i];
+            if (rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, pb.getX(), pb.getY(), pb.getWidth(), pb.getHeight())) {
+                let nextBY = pb.getY() + stepY;
+                if (!isSolidForBox(pb.getX(), nextBY, pb.getWidth(), pb.getHeight(), pb)) {
+                    pb.setPosition(pb.getX(), nextBY);
+                } else {
+                    if (stepY > 0) curPlayerY = pb.getY() - playerSize;
+                    else if (stepY < 0) curPlayerY = pb.getY() + pb.getHeight();
+                    velY = 0;
+                }
             }
         }
     }
@@ -1474,7 +2483,7 @@ function dash() {
 function endDash() {
     isDash = false;
     if (player) {
-        player.setColor(PLAYER_COLOR);
+		player.setColor(playerShiftColor ? SHIFT_COLORS[playerShiftColor] : PLAYER_COLOR);
     }
 }
 
@@ -1487,9 +2496,9 @@ function run() {
 	if (dialog) return;
 	if ((GAME_STATE != "PLAYING" && GAME_STATE != "CUSTOM_PLAY") || isPaused) return;
     
-    if (!isDash && !isInvulnerable) {
-        checkObstacleCollisions();
-    }
+	if (!isDash && !isInvulnerable && !isPhasing) {
+		checkObstacleCollisions();
+	}
     
     checkItemCollisions();
     checkKeyCollisions();
@@ -1497,10 +2506,13 @@ function run() {
     updateTrackObstacles();
 	updateLasers();
 	updateCannons();
+	updateWindBlocks();
+	checkColorShift();
+	updatePortals();
     
 	for (let i = 0; i < doors.length; i++) {
 		let d = doors[i];
-		if (rectsOverlap(curPlayerX, curPlayerY, PLAYER_SIZE, PLAYER_SIZE, d.getX(), d.getY(), d.getWidth(), d.getHeight())) {
+		if (rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, d.getX(), d.getY(), d.getWidth(), d.getHeight())) {
 			if (GAME_STATE == "CUSTOM_PLAY") {
 				customLevelCleared();
 			} else {
@@ -1517,9 +2529,9 @@ function checkObstacleCollisions() {
         let hit = false;
         
         if (obs.getType() == "Circle") {
-            hit = circleRectOverlap(obs.getX(), obs.getY(), obs.getRadius(), curPlayerX, curPlayerY, PLAYER_SIZE, PLAYER_SIZE);
+            hit = circleRectOverlap(obs.getX(), obs.getY(), obs.getRadius(), curPlayerX, curPlayerY, playerSize, playerSize);
         } else {
-            hit = rectsOverlap(curPlayerX, curPlayerY, PLAYER_SIZE, PLAYER_SIZE, obs.getX(), obs.getY(), obs.getWidth(), obs.getHeight());
+            hit = rectsOverlap(curPlayerX, curPlayerY, playerSize, playerSize, obs.getX(), obs.getY(), obs.getWidth(), obs.getHeight());
         }
         
         if (hit) {
@@ -1532,7 +2544,7 @@ function checkObstacleCollisions() {
 function checkItemCollisions() {
     for (let i = items.length - 1; i >= 0; i--) {
         let item = items[i];
-        if (circleRectOverlap(item.getX(), item.getY(), item.getRadius(), player.getX(), player.getY(), PLAYER_SIZE, PLAYER_SIZE)) {
+        if (circleRectOverlap(item.getX(), item.getY(), item.getRadius(), player.getX(), player.getY(), playerSize, playerSize)) {
             applyItemEffect(item.itemType);
             remove(item);
             items.splice(i, 1);
@@ -1559,13 +2571,79 @@ function applyItemEffect(type) {
 		SPEED = BOOST_SPEED;
 		clearTimeout(speedBoostTimeout);
 		speedBoostTimeout = setTimeout(endSpeedBoost, 7000);
+	} else if (type == "shrink") {
+		isShrunk = true;
+		const oldSize = playerSize;
+		playerSize = Math.round(PLAYER_SIZE * 0.55); // ~10px
+		if (player) {
+			curPlayerX += (oldSize - playerSize) / 2;
+			curPlayerY += (oldSize - playerSize) / 2;
+			player.w = playerSize;
+			player.h = playerSize;
+			player.setPosition(curPlayerX, curPlayerY);
+		}
+		clearTimeout(shrinkTimeout);
+		shrinkTimeout = setTimeout(() => {
+			isShrunk = false;
+			const diff = PLAYER_SIZE - playerSize;
+			playerSize = PLAYER_SIZE;
+			if (player) {
+				curPlayerX = Math.max(0, Math.min(getWidth() - PLAYER_SIZE, curPlayerX - diff / 2));
+				curPlayerY = Math.max(0, Math.min(getHeight() - PLAYER_SIZE, curPlayerY - diff / 2));
+				player.w = PLAYER_SIZE;
+				player.h = PLAYER_SIZE;
+				player.setPosition(curPlayerX, curPlayerY);
+			}
+		}, 5000);
+
+	} else if (type == "phase") {
+		isPhasing = true;
+		clearTimeout(phaseTimeout);
+		phaseTimeout = setTimeout(() => {
+			isPhasing = false;
+		}, 5000);
+
+	} else if (type == "shield") {
+		hasShield = true;
+		if (!shieldRing) {
+			shieldRing = new GObject();
+			shieldRing.layer = 3.2;
+			shieldRing.draw = function() {
+				if (!hasShield || !player) return;
+				ctx.save();
+				ctx.strokeStyle = "dodgerblue";
+				ctx.lineWidth = 2.5;
+				ctx.beginPath();
+				ctx.arc(
+					player.getX() + playerSize / 2,
+					player.getY() + playerSize / 2,
+					playerSize * 0.85,
+					0, Math.PI * 2
+				);
+				ctx.stroke();
+				ctx.restore();
+			};
+			add(shieldRing);
+		}
+
+	} else if (type == "precision") {
+		isPrecision = true;
+		speedBoost = false;
+		SPEED = 1.75; // Half of normal 3.5 speed
+		if (timeText) timeText.setColor("mediumspringgreen");
+		clearTimeout(precisionTimeout);
+		precisionTimeout = setTimeout(() => {
+			isPrecision = false;
+			SPEED = 3.5;
+			if (timeText) timeText.setColor(GUI_COLOR);
+		}, 10000);
 	}
 }
 
 function checkKeyCollisions() {
     for (let i = keys.length - 1; i >= 0; i--) {
         let k = keys[i];
-        if (circleRectOverlap(k.getX(), k.getY(), k.getRadius(), player.getX(), player.getY(), PLAYER_SIZE, PLAYER_SIZE)) {
+        if (circleRectOverlap(k.getX(), k.getY(), k.getRadius(), player.getX(), player.getY(), playerSize, playerSize)) {
             remove(k);
             keys.splice(i, 1);
             unlockDoors();
@@ -1573,7 +2651,7 @@ function checkKeyCollisions() {
     }
     for (let i = fakeKeys.length - 1; i >= 0; i--) {
         let fk = fakeKeys[i];
-        if (circleRectOverlap(fk.getX(), fk.getY(), fk.getRadius(), player.getX(), player.getY(), PLAYER_SIZE, PLAYER_SIZE)) {
+        if (circleRectOverlap(fk.getX(), fk.getY(), fk.getRadius(), player.getX(), player.getY(), playerSize, playerSize)) {
             if (!isDash && !isInvulnerable) {
                 remove(fk);
                 fakeKeys.splice(i, 1);
@@ -1610,6 +2688,13 @@ function endSpeedBoost() {
 }
 
 function takeDamage() {
+    if (hasShield) {
+        hasShield = false;
+        if (shieldRing) { remove(shieldRing); shieldRing = null; }
+        isInvulnerable = true;
+        setTimeout(endInvulnerable, 600);
+        return;
+    }
     hp--;
     hpText.setText("HP: " + hp + "/" + MAX_HP);
     
@@ -1644,7 +2729,7 @@ function endInvulnerable() {
         invulnBlinkInterval = null;
     }
     if (!isDash && player) {
-        player.setColor(PLAYER_COLOR);
+		player.setColor(playerShiftColor ? SHIFT_COLORS[playerShiftColor] : PLAYER_COLOR);
     }
 }
 
@@ -1685,6 +2770,8 @@ function restart() {
     canDash = true;
     isInvulnerable = false;
     player.setColor(PLAYER_COLOR);
+	
+	resetPowerUpStates();
     
     level = (currentWorld - 1) * LEVELS_PER_WORLD;
     loadNextLevel();
@@ -1704,6 +2791,8 @@ function restartCurrentLevel() {
     if (player) {
         player.setColor(PLAYER_COLOR);
     }
+	
+	resetPowerUpStates();
     
     // Decrement 'level' by 1 because loadNextLevel() increments it after loading
     if (level > 0) {
@@ -1776,6 +2865,35 @@ function clearLevel() {
         remove(cannonBullets[i].gfx);
     }
     cannonBullets = [];
+	
+	setIceFloor(false);
+	
+	setDarkness(false);
+	
+    playerShiftColor = null;
+	
+	for (let i = 0; i < tutorialTexts.length; i++) {
+        remove(tutorialTexts[i]);
+    }
+    tutorialTexts = [];
+	
+    for (let i = 0; i < colorPickups.length; i++) remove(colorPickups[i]);
+    colorPickups = [];
+	
+    for (let i = 0; i < colorGates.length; i++) remove(colorGates[i]);
+    colorGates = [];
+	
+    for (let i = 0; i < pushBlocks.length; i++) remove(pushBlocks[i]);
+    pushBlocks = [];
+	
+    for (let i = 0; i < portals.length; i++) remove(portals[i].gfx);
+    portals = [];
+    portalCooldown = 0;
+	
+    for (let i = 0; i < windZones.length; i++) remove(windZones[i].gfx);
+    windZones = [];
+	
+	resetPowerUpStates();
 }
 
 function loadNextLevel() {
@@ -1842,29 +2960,24 @@ function resetStopwatch() {
 }
 
 function update() {
-	if (GAME_STATE != "PLAYING" && GAME_STATE != "CUSTOM_PLAY") return;
-    
+    if (GAME_STATE != "PLAYING" && GAME_STATE != "CUSTOM_PLAY") return;
+
+    if (isPrecision) {
+        startTime += 5; // Half-speed time (advances 5ms per 10ms tick)
+    }
+
     elapsedTime = Date.now() - startTime;
-    
+
     let minutes = Math.floor((elapsedTime / (1000 * 60)) % 60);
     let seconds = Math.floor((elapsedTime / 1000) % 60);
     let centiseconds = Math.floor((elapsedTime % 1000) / 10);
-    
-    if (minutes < 10) {
-        minutes = "0" + minutes;
-    }
-    if (seconds < 10) {
-        seconds = "0" + seconds;
-    }
-    if (centiseconds < 10) {
-        centiseconds = "0" + centiseconds;
-    }
+
+    if (minutes < 10) minutes = "0" + minutes;
+    if (seconds < 10) seconds = "0" + seconds;
+    if (centiseconds < 10) centiseconds = "0" + centiseconds;
+
     timeText.setText(minutes + ":" + seconds + ":" + centiseconds);
-    timeText.setColor(GUI_COLOR);
-    
-    if (!timeFrozen) {
-        timeText.setColor(GUI_COLOR);
-    }
+    timeText.setColor(isPrecision ? "mediumspringgreen" : GUI_COLOR);
 }
 
 // ============================================================
@@ -1873,12 +2986,18 @@ function update() {
 let editorGrid = [];
 let editorTheme = 1;
 let editorHazardSpeed = 0;
+let editorIce = false;
+let editorDarkRadius = 0;
+let editorLastDarkRadius = 115;
 let selectedTool = "#";
 let isMouseDown = false;
 let editorUI = [];
 let editorButtons = [];
 let editorPanel = null;       // null | "objects" | "hazard" | "colors" | "levels"
-let editorSliderDrag = false;
+let editorDropdownOpen = false;
+let editorHideUI = false;
+let editorMenuScroll = 0;
+let editorMenuMaxScroll = 0;
 let editorLastSpeed = 0.65;
 let editorMenuLayout = null;
 let editorMouse = { x: -1, y: -1 };
@@ -1894,7 +3013,10 @@ function createEditorSnapshot() {
         speed: editorHazardSpeed,
         tracks: editorTracks,
         lasers: editorLasers,
-        cannons: editorCannons
+        cannons: editorCannons,
+		ice: editorIce,
+		dark: editorDarkRadius,
+		winds: editorWindZones
     });
 }
 
@@ -1915,10 +3037,14 @@ function applyEditorSnapshot(snapStr) {
     editorTracks = data.tracks;
     editorLasers = data.lasers;
     editorCannons = data.cannons;
+	editorIce = !!data.ice;
+	editorDarkRadius = editorDarkRadius = parseInt(data.dark) || 0;
+	editorWindZones = data.winds || [];
 
     activeTrackIdx = editorTracks.length > 0 ? Math.min(activeTrackIdx, editorTracks.length - 1) : -1;
     activeLaserIdx = editorLasers.length > 0 ? Math.min(activeLaserIdx, editorLasers.length - 1) : -1;
     activeCannonIdx = editorCannons.length > 0 ? Math.min(activeCannonIdx, editorCannons.length - 1) : -1;
+	activeWindIdx = editorWindZones.length > 0 ? Math.min(activeWindIdx, editorWindZones.length - 1) : -1;
 
     renderEditor();
     commitEditorLevel();
@@ -1944,32 +3070,50 @@ const RECENT_KEY = "cubeDash_editorRecent";
 // Every placeable object. To add a new one: add it here, give it an icon in drawToolIcon,
 // list it in EDITOR_MENU_SECTIONS, and handle its tile in loadMap().
 const EDITOR_TOOLS = [
-    { tile: "#", label: "Wall",       desc: "Its a wall." },
-    { tile: "X", label: "Block",      desc: "Square obstacle, dash through it." },
-    { tile: "C", label: "Orb",        desc: "Circle obstacle, dash through it." },
-    { tile: "=", label: "Moving Box", desc: "Drag across tiles to make a moving square. Use the track button to set movement speed." },
-    { tile: "O", label: "Moving Orb", desc: "Drag across tiles to make a moving orb. Use the track button to set movement speed." },
-    { tile: "D", label: "Door",       desc: "Leads to the next level or the end." },
-    { tile: "K", label: "Key",        desc: "Opens locked doors." },
-    { tile: "L", label: "Lock",       desc: "Locked door that needs a key." },
-    { tile: "F", label: "Fake Key",   desc: "Fake key that hurts you." },
-    { tile: "H", label: "+HP",        desc: "Adds 1 HP." },
-    { tile: "T", label: "Time",       desc: "Freezes the timer for 5 seconds." },
-    { tile: "S", label: "Speed",      desc: "Speed boost for 7 seconds." },
-    { tile: "P", label: "Spawn",      desc: "Starting position for the player." },
-    { tile: ".", label: "Erase",      desc: "Erases tiles or tracks." },
-	{ tile: "B", label: "Cannon",     desc: "Shoots pellets on a cycle. Click again to rotate; CYCLE sets speed." },
-	{ tile: "*", label: "Laser",      desc: "Click to place, click again to rotate. Use the Laser button to set speed." }
+    { tile: "#", label: "Wall",       		desc: "Its a wall." },
+    { tile: "X", label: "Block",      		desc: "Square obstacle, dash through it." },
+    { tile: "C", label: "Orb",        		desc: "Circle obstacle, dash through it." },
+    { tile: "=", label: "Moving Box", 		desc: "Drag across tiles to make a moving square. Use the track button to set movement speed." },
+    { tile: "O", label: "Moving Orb", 		desc: "Drag across tiles to make a moving orb. Use the track button to set movement speed." },
+    { tile: "D", label: "Door",       		desc: "Leads to the next level or the end." },
+    { tile: "K", label: "Key",        		desc: "Opens locked doors." },
+    { tile: "L", label: "Lock",       		desc: "Locked door that needs a key." },
+    { tile: "F", label: "Fake Key",   		desc: "Fake key that hurts you." },
+    { tile: "H", label: "+HP",        		desc: "Adds 1 HP." },
+    { tile: "T", label: "Time",       		desc: "Freezes the timer for 5 seconds." },
+    { tile: "S", label: "Speed",      		desc: "Speed boost for 7 seconds." },
+	{ tile: "R", label: "Shrink",    desc: "Shrinks the player for 5 seconds." },
+	{ tile: "V", label: "Phase",     desc: "Phase through obstacles for 5 seconds." },
+	{ tile: "U", label: "Shield",    desc: "Grants a 1-hit protective shield." },
+	{ tile: "Q", label: "Precision", desc: "Slows time & movement to half speed for 10s." },
+    { tile: "P", label: "Spawn",      		desc: "Starting position for the player." },
+    { tile: ".", label: "Erase",      		desc: "Erases tiles or tracks." },
+	{ tile: "B", label: "Cannon",     		desc: "Shoots pellets on a cycle. Click again to rotate; CYCLE sets speed." },
+    { tile: "1", label: "Cyan Pickup",    	desc: "Shifts your color to Cyan." },
+    { tile: "2", label: "Magenta Pickup", 	desc: "Shifts your color to Magenta." },
+    { tile: "3", label: "Yellow Pickup",  	desc: "Shifts your color to Yellow." },
+    { tile: "4", label: "Cyan Wall",      	desc: "Can only pass with a Cyan pickup." },
+    { tile: "5", label: "Magenta Wall",   	desc: "Can only pass with a Magenta pickup." },
+    { tile: "6", label: "Yellow Wall",    	desc: "Can only pass with a Yellow pickup." },
+	{ tile: "M", label: "Push Block",     	desc: "Movable block you can push around."},
+    { tile: "A", label: "Blue Portal",    	desc: "Teleports you to a matching Blue Portal." },
+    { tile: "E", label: "Orange Portal",  	desc: "Teleports you to a matching Orange Portal." },
+    { tile: "G", label: "Green Portal",   	desc: "Teleports you to a matching Green Portal." },
+    { tile: "W", label: "Wind Zone",      	desc: "Pushes the player with wind." },
+	{ tile: "*", label: "Laser",          	desc: "Click to place, click again to rotate. Use the Laser button to set speed." }
 ];
 
 const EDITOR_HAZARD_ENTRY = { tile: "~", label: "Hazard Wall", desc: "Rapidly approaching wall, you cant dash through it btw." };
+const EDITOR_ICE_ENTRY = { tile: "I", label: "Ice Floor", desc: "Toggles slippery ice physics for the entire room." };
+const EDITOR_DARK_ENTRY = { tile: "N", label: "Darkness", desc: "Toggles darkness in the entire level." };
 
 const EDITOR_MENU_SECTIONS = [
-    { col: 0, title: "BUILDING",     items: ["#", "D"] },
+    { col: 0, title: "BUILDING",     items: ["#", "D", "M", "I", "N", "W"] },
 	{ col: 0, title: "HAZARDS",      items: ["X", "C", "=", "O", "*", "B", "~"] },
     { col: 0, title: "PLAYER",       items: ["P", "."] },
-    { col: 1, title: "KEYS & LOCKS", items: ["K", "L", "F"] },
-    { col: 1, title: "POWER-UPS",    items: ["H", "T", "S"] }
+    { col: 1, title: "COLOR SHIFT",  items: ["1", "2", "3", "4", "5", "6",] },
+    { col: 1, title: "KEYS/PORTALS", items: ["A", "E", "G", "K", "L", "F"] },
+	{ col: 1, title: "POWER-UPS", items: ["H", "T", "S", "R", "V", "U", "Q"] }
 ];
 
 // Most recently picked objects (newest first). Saved between visits.
@@ -1988,7 +3132,7 @@ function saveEditorRecent() {
     try { localStorage.setItem(RECENT_KEY, JSON.stringify(editorRecent)); } catch (err) {}
 }
 function pushRecent(tile) {
-    if (tile === "." || tile === "~") return;
+    if (tile === "." || tile === "~" || tile === "N" || tile === "W") return;
     editorRecent = [tile].concat(editorRecent.filter(t => t !== tile)).slice(0, RECENT_SLOTS);
     saveEditorRecent();
 }
@@ -1996,6 +3140,8 @@ loadEditorRecent();
 
 function toolInfo(tile) {
     if (tile === "~") return EDITOR_HAZARD_ENTRY;
+	if (tile === "I") return EDITOR_ICE_ENTRY;
+	if (tile === "N") return EDITOR_DARK_ENTRY;
     return EDITOR_TOOLS.find(t => t.tile === tile);
 }
 function selectTool(tile, fromRecentBar) {
@@ -2008,11 +3154,7 @@ function editorHit(b, mx, my) {
     return mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h;
 }
 function editorCanvasPos(e) {
-    const rect = canvas.getBoundingClientRect();
-    return {
-        x: (e.clientX - rect.left) * (canvas.width / rect.width),
-        y: (e.clientY - rect.top) * (canvas.height / rect.height)
-    };
+    return getCurvedCanvasCoords(e);
 }
 function editorRR(x, y, w, h, r) {
     ctx.beginPath();
@@ -2056,6 +3198,10 @@ function drawToolIcon(tile, x, y, s, alpha) {
     else if (tile === "H") circle(s / 4, "limeGreen");
     else if (tile === "T") circle(s / 4, "cyan");
     else if (tile === "S") circle(s / 4, "yellow");
+	else if (tile === "R") circle(s / 5.5, "violet");
+	else if (tile === "V") circle(s / 4, "ghostwhite");
+	else if (tile === "U") circle(s / 4, "dodgerblue");
+	else if (tile === "Q") circle(s / 4, "mediumspringgreen");
     else if (tile === "~") rect("orangered");
 	else if (tile === "=" || tile === "O") {
         // Draw rail line behind the obstacle icon
@@ -2073,9 +3219,46 @@ function drawToolIcon(tile, x, y, s, alpha) {
             ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
         } else {
             circle(r, OBSTACLE_COLOR);
-        }
-    }
-    else if (tile === "P") {
+		}
+	}
+    else if (tile === "I") {
+        rect("paleturquoise");
+        ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+        ctx.beginPath();
+        ctx.moveTo(x + s * 0.25, y + s * 0.15);
+        ctx.lineTo(x + s * 0.45, y + s * 0.15);
+        ctx.lineTo(x + s * 0.25, y + s * 0.85);
+        ctx.lineTo(x + s * 0.05, y + s * 0.85);
+        ctx.closePath();
+        ctx.fill();
+	} else if (tile === "M") {
+        rect(WALL_COLOR);
+        ctx.strokeStyle = GUI_COLOR;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 2, y + 2, s - 4, s - 4);
+    } else if (tile === "1") circle(s / 3.2, SHIFT_COLORS.cyan);
+    else if (tile === "2") circle(s / 3.2, SHIFT_COLORS.magenta);
+    else if (tile === "3") circle(s / 3.2, SHIFT_COLORS.yellow);
+    else if (tile === "4") rect(SHIFT_COLORS.cyan);
+    else if (tile === "5") rect(SHIFT_COLORS.magenta);
+    else if (tile === "6") rect(SHIFT_COLORS.yellow);
+    else if (tile === "A" || tile === "E" || tile === "G") {
+        const pCol = tile === "A" ? PORTAL_COLORS.A : (tile === "E" ? PORTAL_COLORS.B : PORTAL_COLORS.C);
+        ctx.strokeStyle = pCol;
+        ctx.lineWidth = Math.max(2, s * 0.12);
+        ctx.beginPath(); ctx.arc(cx, cy, s * 0.34, 0, Math.PI * 2); ctx.stroke();
+    } else if (tile === "N") {
+        rect("#111");
+        circle(s * 0.22, "gold");
+    } else if (tile === "W") {
+        rect("rgba(200, 255, 235, 0.25)");
+        ctx.strokeStyle = "paleturquoise";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x + s * 0.2, cy); ctx.lineTo(x + s * 0.8, cy);
+        ctx.lineTo(x + s * 0.6, cy - s * 0.18);
+        ctx.stroke();
+    } else if (tile === "P") {
         const ps = s * (PLAYER_SIZE / TILE_SIZE);
         ctx.fillStyle = PLAYER_COLOR;
         ctx.fillRect(cx - ps / 2, cy - ps / 2, ps, ps);
@@ -2130,7 +3313,9 @@ function drawEditorGridLines() {
 function drawEditorCursor() {
     if (editorPanel) return;
     let mx = editorMouse.x, my = editorMouse.y;
-    if (mx < 0 || my < EDITOR_TOP_H || my > getHeight() - EDITOR_BOTTOM_H) return;
+    const minY = editorHideUI ? 0 : EDITOR_TOP_H;
+    const maxY = editorHideUI ? getHeight() : getHeight() - EDITOR_BOTTOM_H;
+    if (mx < 0 || my < minY || my > maxY) return;
     let c = Math.floor(mx / TILE_SIZE), r = Math.floor(my / TILE_SIZE);
     if (c < 0 || c >= 20 || r < 0 || r >= 15) return;
     let x = c * TILE_SIZE, y = r * TILE_SIZE;
@@ -2210,6 +3395,15 @@ function drawEditorBottomBar() {
     }
 }
 
+function editorMenuHit(b, mx, my) {
+    if (editorPanel !== "objects" || b.group !== "menu" || b.action === "CLOSE_MENU") {
+        return editorHit(b, mx, my);
+    }
+    const p = editorMenuLayout.panel;
+    if (my < p.y + 46 || my > p.y + p.h - 32) return false;
+    return editorHit(b, mx, my + editorMenuScroll);
+}
+
 function drawEditorMenu() {
     if (editorPanel !== "objects" || !editorMenuLayout) return;
     const L = editorMenuLayout, p = L.panel;
@@ -2228,6 +3422,27 @@ function drawEditorMenu() {
     ctx.font = "bold 16px Verdana";
     ctx.fillText("ALL OBJECTS", p.x + 20, p.y + 34);
 
+    // Draw close X outside the scroll clip
+    for (const b of editorButtons) {
+        if (b.group === "menu" && b.action === "CLOSE_MENU") {
+            const hover = editorHit(b, mx, my);
+            ctx.fillStyle = hover ? "crimson" : "rgba(255,255,255,0.15)";
+            editorRR(b.x, b.y, b.w, b.h, 6); ctx.fill();
+            ctx.strokeStyle = "white"; ctx.lineWidth = 2; ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(b.x + 9, b.y + 9); ctx.lineTo(b.x + b.w - 9, b.y + b.h - 9);
+            ctx.moveTo(b.x + b.w - 9, b.y + 9); ctx.lineTo(b.x + 9, b.y + b.h - 9);
+            ctx.stroke();
+        }
+    }
+
+    // Clipped & scrolled area for section headers + object cards
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(p.x + 4, p.y + 46, p.w - 8, p.h - 78);
+    ctx.clip();
+    ctx.translate(0, -editorMenuScroll);
+
     for (const h of L.headers) {
         ctx.fillStyle = "#aaaaaa";
         ctx.font = "bold 11px Verdana";
@@ -2238,22 +3453,13 @@ function drawEditorMenu() {
 
     let hovered = null;
     for (const b of editorButtons) {
-        if (b.group !== "menu") continue;
-        const hover = editorHit(b, mx, my);
-
-        if (b.action === "CLOSE_MENU") {
-            ctx.fillStyle = hover ? "crimson" : "rgba(255,255,255,0.15)";
-            editorRR(b.x, b.y, b.w, b.h, 6); ctx.fill();
-            ctx.strokeStyle = "white"; ctx.lineWidth = 2; ctx.lineCap = "round";
-            ctx.beginPath();
-            ctx.moveTo(b.x + 9, b.y + 9); ctx.lineTo(b.x + b.w - 9, b.y + b.h - 9);
-            ctx.moveTo(b.x + b.w - 9, b.y + 9); ctx.lineTo(b.x + 9, b.y + b.h - 9);
-            ctx.stroke();
-            continue;
-        }
+        if (b.group !== "menu" || b.action === "CLOSE_MENU") continue;
+        const hover = editorMenuHit(b, mx, my);
 
         const isHaz = b.tile === "~";
-        const selected = isHaz ? editorHazardSpeed > 0 : selectedTool === b.tile;
+        const isIce = b.tile === "I";
+        const isDark = b.tile === "N";
+        const selected = isHaz ? editorHazardSpeed > 0 : (isIce ? editorIce : (isDark ? editorDarkRadius > 0 : selectedTool === b.tile));
         if (hover) hovered = b;
 
         ctx.fillStyle = BACKGROUND_COLOR;
@@ -2270,21 +3476,36 @@ function drawEditorMenu() {
         ctx.fillText(toolInfo(b.tile).label, b.x + b.w / 2, b.y + 82);
         ctx.textAlign = "left";
 
-        if (isHaz) {
-            ctx.fillStyle = selected ? "limegreen" : "#666";
+        if (isHaz || isIce || isDark) {
+            ctx.fillStyle = selected ? (isIce ? "deepskyblue" : (isDark ? "gold" : "limegreen")) : "#666";
             editorRR(b.x + b.w - 42, b.y + 6, 37, 14, 7); ctx.fill();
             ctx.fillStyle = selected ? "black" : "white";
             ctx.font = "bold 9px Verdana";
             ctx.textAlign = "center";
-            ctx.fillText(selected ? String(editorHazardSpeed) : "OFF", b.x + b.w - 23.5, b.y + 16);
+            ctx.fillText(
+                isHaz ? (selected ? String(editorHazardSpeed) : "OFF") :
+                (isDark ? (selected ? String(editorDarkRadius) : "OFF") : (selected ? "ON" : "OFF")),
+                b.x + b.w - 23.5, b.y + 16
+            );
             ctx.textAlign = "left";
         }
 
         if (selected) {
-            ctx.strokeStyle = isHaz ? "limegreen" : "white";
+            ctx.strokeStyle = isHaz ? "limegreen" : (isIce ? "deepskyblue" : (isDark ? "gold" : "white"));
             ctx.lineWidth = 3;
             editorRR(b.x - 1, b.y - 1, b.w + 2, b.h + 2, 11); ctx.stroke();
         }
+    }
+    ctx.restore();
+
+    if (editorMenuLayout.scrollbar) {
+        const sb = editorMenuLayout.scrollbar;
+        ctx.fillStyle = "rgba(255,255,255,0.12)";
+        editorRR(sb.x, sb.y, sb.w, sb.h, 4); ctx.fill();
+        const thumbH = Math.max(28, sb.h * (sb.h / (sb.h + editorMenuMaxScroll)));
+        const thumbY = sb.y + (sb.h - thumbH) * (editorMenuScroll / editorMenuMaxScroll);
+        ctx.fillStyle = "rgba(255,255,255,0.65)";
+        editorRR(sb.x, thumbY, sb.w, thumbH, 4); ctx.fill();
     }
 
     // Footer: hovered object's description, or a hint
@@ -2292,7 +3513,7 @@ function drawEditorMenu() {
     ctx.font = "11px Verdana";
     ctx.fillText(
         hovered ? toolInfo(hovered.tile).label + ": " + toolInfo(hovered.tile).desc
-                : "Press M or Esc to close.",
+                : "Scroll or press M / Esc to close.",
         p.x + 20, p.y + p.h - 14
     );
 }
@@ -2373,17 +3594,52 @@ function createDialogDom() {
         dialog.dom = null;
     }
 }
+
 function positionDialogDom() {
     const d = dialog;
     if (!d || !d.dom || !d.layout || !d.layout.input) return;
+
     const r = canvas.getBoundingClientRect();
-    const sx = r.width / canvas.width, sy = r.height / canvas.height, f = d.layout.input;
+    const f = d.layout.input;
+    const crt = document.getElementById("crtCanvas");
+
+    // Helper: maps a flat canvas point (px, py) to its warped screen UV (0..1)
+    function toCurvedUv(px, py) {
+        let u = px / canvas.width;
+        let v = py / canvas.height;
+
+        if (crt && crt.style.display !== "none") {
+            let tx = u * 2.0 - 1.0;
+            let ty = v * 2.0 - 1.0;
+            let k = 0.05; // Matches barrel(vUv, 0.05)
+
+            // Invert barrel distortion via fixed-point iteration
+            let cx = tx, cy = ty;
+            for (let i = 0; i < 6; i++) {
+                let r2 = cx * cx + cy * cy;
+                let scale = 1.0 + k * r2;
+                cx = tx / scale;
+                cy = ty / scale;
+            }
+            u = cx * 0.5 + 0.5;
+            v = cy * 0.5 + 0.5;
+        }
+        return { u, v };
+    }
+
+    // Sample the midpoints of all 4 edges so the box fits cleanly inside the curve
+    const leftEdge   = toCurvedUv(f.x, f.y + f.h / 2).u;
+    const rightEdge  = toCurvedUv(f.x + f.w, f.y + f.h / 2).u;
+    const topEdge    = toCurvedUv(f.x + f.w / 2, f.y).v;
+    const bottomEdge = toCurvedUv(f.x + f.w / 2, f.y + f.h).v;
+
     const st = d.dom.style;
-    st.left = (r.left + f.x * sx) + "px";
-    st.top = (r.top + f.y * sy) + "px";
-    st.width = (f.w * sx) + "px";
-    st.height = (f.h * sy) + "px";
+    st.left   = (r.left + leftEdge * r.width) + "px";
+    st.top    = (r.top + topEdge * r.height) + "px";
+    st.width  = ((rightEdge - leftEdge) * r.width) + "px";
+    st.height = ((bottomEdge - topEdge) * r.height) + "px";
 }
+
 function removeDialogDom() {
     if (dialog && dialog.dom) {
         try { dialog.dom.blur(); document.body.removeChild(dialog.dom); } catch (err) {}
@@ -2579,7 +3835,11 @@ function blankGridStrings() {
 }
 
 function blankLevelData(theme) {
-    return { name: "", grid: blankGridStrings(), theme: theme || 1, speed: 0, tracks: [], lasers: [], cannons: [] };
+    return {
+        name: "", grid: blankGridStrings(), theme: theme || 1, speed: 0,
+        tracks: [], lasers: [], cannons: [], ice: false, dark: 0, winds: [],
+        beat: { mode: "byte", rate: 8000, code: "" }
+    };
 }
 
 function sanitizeTracks(raw) {
@@ -2630,6 +3890,21 @@ function sanitizeCannons(raw) {
         }));
 }
 
+function sanitizeWindZones(raw) {
+    if (!Array.isArray(raw)) return [];
+    const validDirs = ["R", "L", "D", "U"];
+    return raw
+        .filter(w => w && typeof w.minC === "number" && typeof w.minR === "number")
+        .map(w => ({
+            minC: Math.max(0, Math.min(19, parseInt(w.minC) || 0)),
+            minR: Math.max(0, Math.min(14, parseInt(w.minR) || 0)),
+            maxC: Math.max(0, Math.min(19, parseInt(w.maxC ?? w.minC) || 0)),
+            maxR: Math.max(0, Math.min(14, parseInt(w.maxR ?? w.minR) || 0)),
+            dir: validDirs.includes(w.dir) ? w.dir : "R",
+            speed: Math.max(0.2, Math.min(20, parseFloat(w.speed) || 1.6))
+        }));
+}
+
 function loadCustomWorlds() {
     try {
         let saved = JSON.parse(localStorage.getItem(CUSTOM_WORLDS_KEY));
@@ -2639,6 +3914,7 @@ function loadCustomWorlds() {
                 .map(w => ({
                     name: cleanName(w.name, "Untitled"),
                     bestTime: typeof w.bestTime === "number" && w.bestTime > 0 ? w.bestTime : null,
+					beat: w.beat && typeof w.beat === "object" ? { mode: w.beat.mode === "float" ? "float" : "byte", rate: parseInt(w.beat.rate) || 8000, code: String(w.beat.code || "") } : { mode: "byte", rate: 8000, code: "" },
                     levels: w.levels.map(l => ({
                         name: cleanName(l && l.name, ""),
                         grid: (l && Array.isArray(l.grid) && l.grid.length === 15) ? l.grid.map(String) : blankGridStrings(),
@@ -2646,7 +3922,10 @@ function loadCustomWorlds() {
                         speed: Math.max(0, parseFloat(l && l.speed) || 0),
                         tracks: sanitizeTracks(l && l.tracks),
 						lasers: sanitizeLasers(l && l.lasers),
-						cannons: sanitizeCannons(l && l.cannons)
+						cannons: sanitizeCannons(l && l.cannons),
+						ice: !!(l && l.ice),
+						dark: Math.max(0, parseInt(l && l.dark) || 0),
+						winds: sanitizeWindZones(l && l.winds)
                     }))
                 }));
         }
@@ -2670,6 +3949,9 @@ function commitEditorLevel() {
     lv.tracks = sanitizeTracks(editorTracks);
 	lv.lasers = sanitizeLasers(editorLasers);
 	lv.cannons = sanitizeCannons(editorCannons);
+	lv.ice = editorIce;
+	lv.dark = editorDarkRadius;
+	lv.winds = sanitizeWindZones(editorWindZones);
     saveCustomWorlds();
 }
 
@@ -2688,6 +3970,11 @@ function loadEditorLevel(wi, li) {
 	editorCannons = sanitizeCannons(lv.cannons);
 	activeCannonIdx = editorCannons.length > 0 ? 0 : -1;
 	activeCycleType = activeCannonIdx >= 0 ? "cannon" : (activeLaserIdx >= 0 ? "laser" : null);
+	editorIce = !!lv.ice;
+	editorDarkRadius = Math.max(0, parseInt(lv.dark) || 0);
+	if (editorDarkRadius > 0) editorLastDarkRadius = editorDarkRadius;
+	editorWindZones = sanitizeWindZones(lv.winds);
+	activeWindIdx = editorWindZones.length > 0 ? 0 : -1;
     editorUndoStack = [];
     editorRedoStack = [];
     pendingSnapshot = null;
@@ -2736,6 +4023,7 @@ function showCustomWorlds() {
     GAME_STATE = "CUSTOM_WORLDS";
     isPaused = false;
     stopStopwatch();
+	stopBeat();
     clearLevel();
     hideGameplayUI();
     clearMenuUI();
@@ -2889,7 +4177,7 @@ function buildTrackPanel() {
     [["-0.5", -0.5], ["-0.1", -0.1], ["+0.1", 0.1], ["+0.5", 0.5]].forEach((s, i) => {
         editorButtons.push({ x: PX + 20 + i * 104, y: PY + 192, w: 96, h: 32, action: "TR_STEP", delta: s[1], group: G, label: s[0], color: "#444" });
     });
-    [["Slow 1.0", 1.0], ["Med 2.0", 2.0], ["Fast 3.5", 3.5], ["Faster 5.0", 5.0]].forEach((s, i) => {
+    [["Slow", 1.0], ["Normal", 2.0], ["Fast", 3.5], ["Faster", 5.0]].forEach((s, i) => {
         editorButtons.push({ x: PX + 20 + i * 104, y: PY + 238, w: 96, h: 32, action: "TR_SET", value: s[1], group: G, label: s[0], color: "#5a4636" });
     });
     editorButtons.push({ x: PX + 20, y: PY + 288, w: 200, h: 36, action: "TR_TYPE", group: G, label: "TYPE SPEED", color: "teal" });
@@ -2967,7 +4255,7 @@ function buildLaserPanel() {
         editorButtons.push({ x: PX + 20 + i * 104, y: PY + 192, w: 96, h: 32, action: "LZ_STEP", delta: s[1], group: G, label: s[0], color: "#444" });
     });
 
-    [["Fast 0.8s", 800], ["Med 1.5s", 1500], ["Norm 2.2s", 2200], ["Slow 3.5s", 3500]].forEach((s, i) => {
+    [["Faster", 800], ["Fast", 1500], ["Normal", 2200], ["Slow", 3500]].forEach((s, i) => {
         editorButtons.push({ x: PX + 20 + i * 104, y: PY + 238, w: 96, h: 32, action: "LZ_SET", value: s[1], group: G, label: s[0], color: "#5a4636" });
     });
 
@@ -3063,10 +4351,10 @@ function buildCannonPanel() {
     });
 
     const presets = [
-        { label: "Fast 0.7s", value: 700 },
-        { label: "Med 1.3s",  value: 1300 },
-        { label: "Norm 2.0s", value: 2000 },
-        { label: "Slow 3.2s", value: 3200 }
+        { label: "Faster", value: 700 },
+        { label: "Fast",  value: 1300 },
+        { label: "Normal", value: 2000 },
+        { label: "Slow", value: 3200 }
     ];
     presets.forEach((item, i) => {
         editorButtons.push({
@@ -3091,7 +4379,7 @@ function drawCannonPanel() {
     const p = editorMenuLayout.panel, s = editorMenuLayout.slider;
     for (const b of editorButtons) {
         if (b.group === "menu" && b.label) drawPanelBtn(b);
-}
+    }
 
     const sec = (cn.intervalMs / 1000).toFixed(2) + "s";
     const offSec = (cn.offsetMs / 1000).toFixed(2) + "s";
@@ -3123,6 +4411,163 @@ function drawCannonPanel() {
     ctx.fillStyle = "white";
     ctx.beginPath(); ctx.arc(s.x + s.w * t, s.y, 11, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = "crimson";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+}
+
+function setWindSpeed(v) {
+    if (activeWindIdx < 0 || !editorWindZones[activeWindIdx]) return;
+    v = Math.max(0.2, Math.min(20, Math.round(v * 100) / 100));
+    editorWindZones[activeWindIdx].speed = v;
+    editorLastWindSpeed = v;
+    renderEditor();
+}
+
+function setWindSpeedFromX(mx) {
+    let s = editorMenuLayout && editorMenuLayout.slider;
+    if (!s) return;
+    let t = Math.max(0, Math.min(1, (mx - s.x) / s.w));
+    setWindSpeed(0.4 + Math.round((t * 4.6) / 0.2) * 0.2);
+}
+
+function buildWindPanel() {
+    const PX = 180, PY = 100, PW = 440, PH = 340;
+    editorMenuLayout = { panel: { x: PX, y: PY, w: PW, h: PH }, slider: { x: PX + 40, y: PY + 152, w: PW - 80 } };
+    const G = "menu";
+    pushCloseX(PX, PY, PW);
+
+    editorButtons.push({ x: PX + 20, y: PY + 64, w: 120, h: 40, action: "WN_DELETE", group: G, label: "DELETE WIND", color: "crimson" });
+    editorButtons.push({ x: PX + 30, y: PY + 130, w: PW - 60, h: 44, action: "WN_SLIDER", group: G });
+
+    [["-0.5", -0.5], ["-0.1", -0.1], ["+0.1", 0.1], ["+0.5", 0.5]].forEach((s, i) => {
+        editorButtons.push({ x: PX + 20 + i * 104, y: PY + 192, w: 96, h: 32, action: "WN_STEP", delta: s[1], group: G, label: s[0], color: "#444" });
+    });
+
+    [["Slow", 0.8], ["Normal", 1.6], ["Fast", 2.6], ["Faster", 3.8]].forEach((s, i) => {
+        editorButtons.push({ x: PX + 20 + i * 104, y: PY + 238, w: 96, h: 32, action: "WN_SET", value: s[1], group: G, label: s[0], color: "#5a4636" });
+    });
+
+    editorButtons.push({ x: PX + 20,  y: PY + 288, w: 130, h: 36, action: "WN_ROTATE", group: G, label: "ROTATE DIR", color: "#444" });
+    editorButtons.push({ x: PX + 160, y: PY + 288, w: 140, h: 36, action: "WN_TYPE",   group: G, label: "TYPE SPEED", color: "teal" });
+    editorButtons.push({ x: PX + PW - 120, y: PY + 288, w: 100, h: 36, action: "CLOSE_MENU", group: G, label: "DONE", color: "forestgreen" });
+}
+
+function drawWindPanel() {
+    const wz = editorWindZones[activeWindIdx];
+    if (!wz) { editorPanel = null; renderEditor(); return; }
+    const dirNames = { R: "RIGHT", D: "DOWN", L: "LEFT", U: "UP" };
+    drawPanelFrame("WIND ZONE #" + (activeWindIdx + 1) + " (" + (dirNames[wz.dir] || wz.dir) + ")");
+    const p = editorMenuLayout.panel, s = editorMenuLayout.slider;
+    for (const b of editorButtons) {
+        if (b.group === "menu" && b.label) drawPanelBtn(b);
+    }
+
+    const v = wz.speed;
+    ctx.textAlign = "center";
+    ctx.fillStyle = "mediumaquamarine";
+    ctx.font = "bold 32px Verdana";
+    ctx.fillText(String(v), p.x + 285, p.y + 96);
+    ctx.fillStyle = "#bbbbbb";
+    ctx.font = "11px Verdana";
+    ctx.fillText("pixels per tick  |  " + (Math.round(v * 2.5 * 100) / 100) + " tiles per second", p.x + 285, p.y + 118);
+    ctx.textAlign = "left";
+
+    // Slider bar (0.4 to 5.0)
+    ctx.fillStyle = "#444";
+    editorRR(s.x, s.y - 3, s.w, 6, 3); ctx.fill();
+    const t = Math.max(0, Math.min(1, (v - 0.4) / 4.6));
+    ctx.fillStyle = "mediumaquamarine";
+    editorRR(s.x, s.y - 3, s.w * t, 6, 3); ctx.fill();
+
+    ctx.fillStyle = "#999";
+    ctx.font = "10px Verdana";
+    ctx.textAlign = "center";
+    ["0.4", "1.9", "3.5", "5.0"].forEach((lbl, idx) => {
+        ctx.fillText(lbl, s.x + (s.w * idx) / 3, s.y + 26);
+    });
+    ctx.textAlign = "left";
+
+    ctx.fillStyle = "white";
+    ctx.beginPath(); ctx.arc(s.x + s.w * t, s.y, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "mediumaquamarine";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+}
+
+function setDarkRadius(r) {
+    r = Math.max(0, Math.min(600, Math.round(r)));
+    editorDarkRadius = r;
+    if (r > 0) editorLastDarkRadius = r;
+    renderEditor();
+}
+
+function setDarkFromX(mx) {
+    let s = editorMenuLayout && editorMenuLayout.slider;
+    if (!s) return;
+    let t = Math.max(0, Math.min(1, (mx - s.x) / s.w));
+    // Slider spans 0 (OFF) to 300px in steps of 5px
+    setDarkRadius(Math.round((t * 300) / 5) * 5);
+}
+
+function buildDarkPanel() {
+    const PX = 180, PY = 100, PW = 440, PH = 340;
+    editorMenuLayout = { panel: { x: PX, y: PY, w: PW, h: PH }, slider: { x: PX + 40, y: PY + 152, w: PW - 80 } };
+    const G = "menu";
+    pushCloseX(PX, PY, PW);
+
+    editorButtons.push({ x: PX + 20, y: PY + 64, w: 96, h: 40, action: "DK_TOGGLE", group: G,
+        label: editorDarkRadius > 0 ? "ON" : "OFF", color: editorDarkRadius > 0 ? "gold" : "#666" });
+    editorButtons.push({ x: PX + 30, y: PY + 130, w: PW - 60, h: 44, action: "DK_SLIDER", group: G });
+
+    [["-25", -25], ["-5", -5], ["+5", 5], ["+25", 25]].forEach((s, i) => {
+        editorButtons.push({ x: PX + 20 + i * 104, y: PY + 192, w: 96, h: 32, action: "DK_STEP", delta: s[1], group: G, label: s[0], color: "#444" });
+    });
+
+    [["Small", 65], ["Normal", 115], ["Big", 175], ["Bigger", 250]].forEach((s, i) => {
+        editorButtons.push({ x: PX + 20 + i * 104, y: PY + 238, w: 96, h: 32, action: "DK_SET", value: s[1], group: G, label: s[0], color: "#5a4636" });
+    });
+
+    editorButtons.push({ x: PX + 20, y: PY + 288, w: 200, h: 36, action: "DK_TYPE", group: G, label: "TYPE RADIUS (px)", color: "teal" });
+    editorButtons.push({ x: PX + PW - 120, y: PY + 288, w: 100, h: 36, action: "CLOSE_MENU", group: G, label: "DONE", color: "forestgreen" });
+}
+
+function drawDarkPanel() {
+    drawPanelFrame("DARKNESS SPOTLIGHT RADIUS");
+    const p = editorMenuLayout.panel, s = editorMenuLayout.slider;
+    for (const b of editorButtons) {
+        if (b.group === "menu" && b.label) drawPanelBtn(b);
+    }
+
+    const v = editorDarkRadius;
+    ctx.textAlign = "center";
+    ctx.fillStyle = v > 0 ? "gold" : "#888";
+    ctx.font = "bold 32px Verdana";
+    ctx.fillText(v > 0 ? v + " px" : "OFF", p.x + 270, p.y + 96);
+    ctx.fillStyle = "#bbbbbb";
+    ctx.font = "11px Verdana";
+    ctx.fillText(v > 0 ? (Math.round((v / TILE_SIZE) * 10) / 10) + " tiles radius around player" : "darkness is off", p.x + 270, p.y + 118);
+    ctx.textAlign = "left";
+
+    // Slider bar (0 to 300px)
+    ctx.fillStyle = "#444";
+    editorRR(s.x, s.y - 3, s.w, 6, 3); ctx.fill();
+    const t = Math.max(0, Math.min(1, v / 300));
+    if (t > 0) {
+        ctx.fillStyle = "gold";
+        editorRR(s.x, s.y - 3, s.w * t, 6, 3); ctx.fill();
+    }
+
+    ctx.fillStyle = "#999";
+    ctx.font = "10px Verdana";
+    ctx.textAlign = "center";
+    ["0", "100", "200", "300"].forEach((lbl, idx) => {
+        ctx.fillText(lbl, s.x + (s.w * idx) / 3, s.y + 26);
+    });
+    ctx.textAlign = "left";
+
+    ctx.fillStyle = "white";
+    ctx.beginPath(); ctx.arc(s.x + s.w * t, s.y, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = v > 0 ? "gold" : "#888";
     ctx.lineWidth = 3;
     ctx.stroke();
 }
@@ -3174,27 +4619,34 @@ function buildEditorMenu() {
     editorMenuLayout = { panel: { x: PX, y: PY, w: PW, h: 0 }, headers: [] };
 
     for (const sec of EDITOR_MENU_SECTIONS) {
+
         const x0 = colX[sec.col], y0 = colY[sec.col];
         editorMenuLayout.headers.push({ x: x0, y: y0, w: 280, text: sec.title });
         sec.items.forEach((t, i) => {
             const col = i % 3;
             const row = Math.floor(i / 3);
-            editorButtons.push({
-                x: x0 + col * (CELL_W + GAP),
-                y: y0 + 20 + row * (CELL_H + GAP),
-                w: CELL_W,
-                h: CELL_H,
-                action: t === "~" ? "OPEN_HAZARD" : "MENU_PICK",
-                tile: t,
-                group: "menu"
-            });
+			editorButtons.push({
+				x: x0 + col * (CELL_W + GAP),
+				y: y0 + 20 + row * (CELL_H + GAP),
+				w: CELL_W,
+				h: CELL_H,
+				action: t === "~" ? "OPEN_HAZARD" : (t === "I" ? "TOGGLE_ICE" : (t === "N" ? "OPEN_DARK" : "MENU_PICK")),
+				tile: t,
+				group: "menu"
+			});
         });
         const rowsUsed = Math.ceil(sec.items.length / 3);
         colY[sec.col] += 20 + rowsUsed * (CELL_H + GAP) + 6;
     }
-
-    editorMenuLayout.panel.h = Math.max(colY[0], colY[1]) - PY + 20;
-    pushCloseX(PX, PY, PW);
+	const contentH = Math.max(colY[0], colY[1]) - PY + 20;
+	const maxPanelH = 512;
+	editorMenuLayout.panel.h = Math.min(contentH, maxPanelH);
+	editorMenuMaxScroll = Math.max(0, contentH - maxPanelH);
+	editorMenuScroll = Math.max(0, Math.min(editorMenuMaxScroll, editorMenuScroll));
+	if (editorMenuMaxScroll > 0) {
+		editorMenuLayout.scrollbar = { x: PX + PW - 16, y: PY + 48, w: 8, h: editorMenuLayout.panel.h - 82 };
+	}
+	pushCloseX(PX, PY, PW);
 }
 
 
@@ -3207,7 +4659,7 @@ function openExportWorldPrompt(wi) {
     bytes.push(world.levels.length);
     for (const lv of world.levels) {
         pushTextBytes(bytes, lv.name || "");
-        const lvBytes = encodeLevelBytes(lv.grid, lv.theme, lv.speed, lv.tracks, lv.lasers, lv.cannons);
+        const lvBytes = encodeLevelBytes(lv.grid, lv.theme, lv.speed, lv.tracks, lv.lasers, lv.cannons, lv.ice, lv.dark, lv.winds);
         for (const b of lvBytes) bytes.push(b);
     }
     bytes.push(levelChecksum(bytes));
@@ -3237,12 +4689,15 @@ function openExportWorldPrompt(wi) {
 
 function buildEditorPanel() {
     if (editorPanel === "objects") buildEditorMenu();
+	else if (editorPanel === "music") buildMusicPanel();
     else if (editorPanel === "hazard") buildHazardPanel();
     else if (editorPanel === "colors") buildColorsPanel();
     else if (editorPanel === "levels") buildLevelsPanel();
 	else if (editorPanel === "track") buildTrackPanel();
 	else if (editorPanel === "laser") buildLaserPanel();
 	else if (editorPanel === "cannon") buildCannonPanel();
+    else if (editorPanel === "wind") buildWindPanel();
+	else if (editorPanel === "dark") buildDarkPanel();
 }
 
 function drawPanelFrame(title) {
@@ -3364,6 +4819,69 @@ function drawColorsPanel() {
                  p.x + 20, p.y + p.h - 14);
 }
 
+function getActiveWorldBeat() {
+    const w = customWorlds[activeWorldIdx];
+    if (!w) return { mode: "byte", rate: 8000, code: "" };
+    if (!w.beat) w.beat = { mode: "byte", rate: 8000, code: "" };
+    return w.beat;
+}
+
+function buildMusicPanel() {
+    const PX = 150, PY = 90, PW = 500, PH = 350;
+    editorMenuLayout = { panel: { x: PX, y: PY, w: PW, h: PH } };
+    const G = "menu";
+    pushCloseX(PX, PY, PW);
+
+    // Bytebeat vs Floatbeat toggle
+    editorButtons.push({ x: PX + 20,  y: PY + 64, w: 145, h: 38, action: "BT_MODE", group: G, label: "MODE: BYTE/FLOAT", color: "mediumpurple" });
+    // Edit formula popup
+    editorButtons.push({ x: PX + 175, y: PY + 64, w: 165, h: 38, action: "BT_CODE", group: G, label: "EDIT FORMULA", color: "teal" });
+    // Preview / Stop test button
+    editorButtons.push({ x: PX + 350, y: PY + 64, w: 130, h: 38, action: "BT_TEST", group: G, label: beatFn ? "STOP" : "PREVIEW", color: beatFn ? "crimson" : "forestgreen" });
+
+    // Sample Rate Presets
+    const rates = [8000, 11025, 22050, 32000, 44100];
+    rates.forEach((r, i) => {
+        editorButtons.push({
+            x: PX + 20 + i * 93, y: PY + 165, w: 86, h: 34,
+            action: "BT_RATE", rate: r, group: G, label: r + "Hz", color: "#5a4636"
+        });
+    });
+
+    // Custom rate & Clear buttons
+    editorButtons.push({ x: PX + 20, y: PY + 212, w: 180, h: 34, action: "BT_RATE_TYPE", group: G, label: "CUSTOM SAMPLE RATE", color: "#444" });
+    editorButtons.push({ x: PX + 210, y: PY + 212, w: 130, h: 34, action: "BT_CLEAR", group: G, label: "CLEAR BEAT", color: "crimson" });
+    editorButtons.push({ x: PX + PW - 120, y: PY + 295, w: 100, h: 36, action: "CLOSE_MENU", group: G, label: "DONE", color: "forestgreen" });
+}
+
+function drawMusicPanel() {
+    drawPanelFrame("WORLD BYTEBEAT / FLOATBEAT");
+    const p = editorMenuLayout.panel;
+    const bData = getActiveWorldBeat();
+
+    for (const b of editorButtons) {
+        if (b.group === "menu" && b.label) {
+            if (b.action === "BT_MODE") b.label = bData.mode === "float" ? "MODE: FLOATBEAT" : "MODE: BYTEBEAT";
+            if (b.action === "BT_TEST") { b.label = beatFn ? "STOP" : "PREVIEW"; b.color = beatFn ? "crimson" : "forestgreen"; }
+            if (b.action === "BT_RATE") b.color = (bData.rate === b.rate) ? "mediumpurple" : "#5a4636";
+            drawPanelBtn(b);
+        }
+    }
+
+    ctx.fillStyle = "#bbbbbb";
+    ctx.font = "11px Verdana";
+    ctx.fillText("Sample Rate: " + bData.rate + " Hz   |   Mode: " + (bData.mode === "float" ? "Float (-1 to 1)" : "Byte (0 to 255)"), p.x + 20, p.y + 148);
+
+    // Formula preview box
+    ctx.fillStyle = "#111";
+    editorRR(p.x + 20, p.y + 256, p.w - 150, 30, 6); ctx.fill();
+    ctx.fillStyle = bData.code ? "white" : "#666";
+    ctx.font = "11px monospace";
+    let shown = bData.code || "(No formula set - click EDIT FORMULA)";
+    if (shown.length > 42) shown = shown.slice(0, 39) + "...";
+    ctx.fillText(shown, p.x + 28, p.y + 275);
+}
+
 function drawLevelThumb(rows, themeNum, x, y, px) {
     const th = WORLD_THEMES[themeNum] || DEFAULT_THEME;
     ctx.fillStyle = th.bg;
@@ -3380,6 +4898,10 @@ function drawLevelThumb(rows, themeNum, x, y, px) {
             else if (t === "H") col = "limeGreen";
             else if (t === "T") col = "cyan";
             else if (t === "S") col = "yellow";
+			else if (t === "R") col = "violet";
+			else if (t === "V") col = "ghostwhite";
+			else if (t === "U") col = "dodgerblue";
+			else if (t === "Q") col = "mediumspringgreen";
             else if (t === "P") col = th.player;
             if (col) { ctx.fillStyle = col; ctx.fillRect(x + c * px, y + r * px, px, px); }
         }
@@ -3432,12 +4954,15 @@ function drawLevelsPanel() {
 function drawEditorPanel() {
     if (!editorPanel || !editorMenuLayout) return;
     if (editorPanel === "objects") drawEditorMenu();
+	else if (editorPanel === "music") drawMusicPanel();
     else if (editorPanel === "hazard") drawHazardPanel();
     else if (editorPanel === "colors") drawColorsPanel();
     else if (editorPanel === "levels") drawLevelsPanel();
 	else if (editorPanel === "track") drawTrackPanel();
 	else if (editorPanel === "laser") drawLaserPanel();
 	else if (editorPanel === "cannon") drawCannonPanel();
+    else if (editorPanel === "wind") drawWindPanel();
+	else if (editorPanel === "dark") drawDarkPanel();
 }
 
 // ------------------------------------------------------------
@@ -3468,6 +4993,7 @@ function exitEditor() {
     commitEditorLevel();
     editorPanel = null;
     clearEditorUI();
+	stopBeat();
     showCustomWorlds();
 }
 
@@ -3524,8 +5050,26 @@ function renderEditor() {
         add(player);
     }
     loadMap(mapStrings);
+	setIceFloor(editorIce);
 	
-	    for (let i = 0; i < editorTracks.length; i++) {
+	for (let i = 0; i < editorWindZones.length; i++) {
+        let wz = editorWindZones[i];
+        addWindZone(wz.minC, wz.minR, wz.maxC, wz.maxR, wz.dir, wz.speed);
+        if (i === activeWindIdx) {
+            addEditorLayer(4.5, () => {
+                ctx.strokeStyle = "mediumaquamarine";
+                ctx.lineWidth = 3;
+                ctx.strokeRect(
+                    wz.minC * TILE_SIZE + 2,
+                    wz.minR * TILE_SIZE + 2,
+                    (wz.maxC - wz.minC + 1) * TILE_SIZE - 4,
+                    (wz.maxR - wz.minR + 1) * TILE_SIZE - 4
+                );
+            });
+        }
+    }
+	
+	for (let i = 0; i < editorTracks.length; i++) {
         let tr = editorTracks[i];
         if (tr.points.length >= 2) {
 			addTrackObstacle(tr.type, tr.points, 0);
@@ -3597,73 +5141,118 @@ function renderEditor() {
             }
         }
     }
-
+	
+	setDarkness(editorDarkRadius);
+		
     // Subtle grid lines + hovered-cell preview
     addEditorLayer(4, drawEditorGridLines);
     addEditorLayer(7, drawEditorCursor);
 
     // Top HUD Bar
-    let topBar = new Rectangle(getWidth(), EDITOR_TOP_H);
-    topBar.setPosition(0, 0);
-    topBar.setColor("rgba(0, 0, 0, 0.75)");
-    topBar.layer = 8;
-    add(topBar);
-    editorUI.push(topBar);
+	if (!editorHideUI) {
+		let topBar = new Rectangle(getWidth(), EDITOR_TOP_H);
+		topBar.setPosition(0, 0);
+		topBar.setColor("rgba(0, 0, 0, 0.75)");
+		topBar.layer = 8;
+		add(topBar);
+		editorUI.push(topBar);
 
-    let world = customWorlds[activeWorldIdx];
-    let title = world
-        ? world.name.slice(0, 18) + " | Level " + (activeLevelIdx + 1) + "/" + world.levels.length
-        : "Level Editor";
-    let modeLabel = new Text(title, "10pt Verdana");
-    modeLabel.setPosition(12, 23);
-    modeLabel.setColor("moccasin");
-    modeLabel.layer = 9;
-    add(modeLabel);
-    editorUI.push(modeLabel);
+		let world = customWorlds[activeWorldIdx];
+		let title = world
+			? world.name.slice(0, 18) + " | Level " + (activeLevelIdx + 1) + "/" + world.levels.length
+			: "Level Editor";
+		let modeLabel = new Text(title, "10pt Verdana");
+		modeLabel.setPosition(12, 23);
+		modeLabel.setColor("moccasin");
+		modeLabel.layer = 9;
+		add(modeLabel);
+		editorUI.push(modeLabel);
+	
+		function addTopBtn(text, x, w, color, action) {
+			let btn = new Rectangle(w, 26);
+			btn.setPosition(x, 5);
+			btn.setColor(color);
+			btn.layer = 9;
+			add(btn);
+			editorUI.push(btn);
 
-    function addTopBtn(text, x, w, color, action) {
-        let btn = new Rectangle(w, 26);
-        btn.setPosition(x, 5);
-        btn.setColor(color);
-        btn.layer = 9;
-        add(btn);
-        editorUI.push(btn);
+			let lbl = new Text(text, "9pt Verdana");
+			lbl.setPosition(x + (w - lbl.getWidth()) / 2, 22);
+			lbl.setColor("white");
+			lbl.layer = 10;
+			add(lbl);
+			editorUI.push(lbl);
 
-        let lbl = new Text(text, "9pt Verdana");
-        lbl.setPosition(x + (w - lbl.getWidth()) / 2, 22);
-        lbl.setColor("white");
-        lbl.layer = 10;
-        add(lbl);
-        editorUI.push(lbl);
+			editorButtons.push({ x: x, y: 5, w: w, h: 26, action: action, group: "top" });
+		}
 
-        editorButtons.push({ x: x, y: 5, w: w, h: 26, action: action, group: "top" });
-    }
+		const hasCycleObj = activeCycleType === "cannon"
+			? (activeCannonIdx >= 0 && !!editorCannons[activeCannonIdx])
+			: (activeLaserIdx >= 0 && !!editorLasers[activeLaserIdx]);
 
-    const hasCycleObj = activeCycleType === "cannon"
-        ? (activeCannonIdx >= 0 && !!editorCannons[activeCannonIdx])
-        : (activeLaserIdx >= 0 && !!editorLasers[activeLaserIdx]);
+		const topDefs = [
+			["MORE ▾", 68, editorDropdownOpen ? "peru" : "#5a4636", "TOGGLE_DROPDOWN"],
+			["CLEAR",  54, "#555",        "CLEAR_MAP"],
+			["EXPORT", 56, "teal",        "CODE_MENU"],
+			["PLAY",   54, "forestgreen", "TEST_PLAY"],
+			["EXIT",   50, "crimson",     "EXIT_EDITOR"]
+		];
+		let tx = getWidth() - 8;
+		let moreBtnX = 0;
+		for (let i = topDefs.length - 1; i >= 0; i--) {
+			tx -= topDefs[i][1];
+			if (topDefs[i][3] === "TOGGLE_DROPDOWN") moreBtnX = tx;
+			addTopBtn(topDefs[i][0], tx, topDefs[i][1], topDefs[i][2], topDefs[i][3]);
+			tx -= 6;
+		}
+	
+		if (editorDropdownOpen) {
+			const dropItems = [
+				["LEVELS", "slateblue", "OPEN_LEVELS"],
+				["MUSIC",  "mediumpurple",     "OPEN_MUSIC"],
+				["COLORS", "#9a5fd6",   "OPEN_COLORS"],
+				["CYCLE",  hasCycleObj ? "crimson" : "#444", "OPEN_LASER"],
+				["TRACK",  activeTrackIdx >= 0 ? "darkorange" : "#444", "OPEN_TRACK"],
+				["WIND",   activeWindIdx >= 0 ? "mediumaquamarine" : "#444", "OPEN_WIND"],
+				["WALL",   editorHazardSpeed > 0 ? "orangered" : "#444", "OPEN_HAZARD"],
+				["ICE",    editorIce ? "deepskyblue" : "#444", "TOGGLE_ICE"],
+				["DARK",   editorDarkRadius > 0 ? "#222" : "#444", "OPEN_DARK"]
+			];
+			const dw = 110, dh = 28, gap = 4;
+			const dx = moreBtnX;
+			const dyStart = EDITOR_TOP_H + 4;
 
-    const topDefs = [
-        ["LEVELS", 64, "slateblue", "OPEN_LEVELS"],
-        ["COLORS", 64, "#9a5fd6", "OPEN_COLORS"],
-        ["CYCLE", 56, hasCycleObj ? "crimson" : "#555", "OPEN_LASER"],
-        ["TRACK", 58, activeTrackIdx >= 0 ? "darkorange" : "#555", "OPEN_TRACK"],
-        ["WALL", 52, editorHazardSpeed > 0 ? "orangered" : "#555", "OPEN_HAZARD"],
-        ["CLEAR", 54, "#555", "CLEAR_MAP"],
-        ["EXPORT", 50, "teal", "CODE_MENU"],
-        ["PLAY", 54, "forestgreen", "TEST_PLAY"],
-        ["EXIT", 50, "crimson", "EXIT_EDITOR"]
-    ];
-    let tx = getWidth() - 8;
-    for (let i = topDefs.length - 1; i >= 0; i--) {
-        tx -= topDefs[i][1];
-        addTopBtn(topDefs[i][0], tx, topDefs[i][1], topDefs[i][2], topDefs[i][3]);
-        tx -= 6;
-    }
+			let dropBg = new Rectangle(dw + 8, dropItems.length * (dh + gap) + 4);
+			dropBg.setPosition(dx - 4, dyStart - 4);
+			dropBg.setColor("rgba(20, 20, 20, 0.94)");
+			dropBg.layer = 14;
+			add(dropBg);
+			editorUI.push(dropBg);
 
-    // Bottom palette: [ALL] [recent objects ...]   info   [eraser]
-    buildEditorBottomButtons();
-    addEditorLayer(11, drawEditorBottomBar);
+			dropItems.forEach((item, idx) => {
+				let iy = dyStart + idx * (dh + gap);
+				let btn = new Rectangle(dw, dh);
+				btn.setPosition(dx, iy);
+				btn.setColor(item[1]);
+				btn.layer = 15;
+				add(btn);
+				editorUI.push(btn);
+
+				let lbl = new Text(item[0], "9pt Verdana");
+				lbl.setPosition(dx + (dw - lbl.getWidth()) / 2, iy + 18);
+				lbl.setColor("white");
+				lbl.layer = 16;
+				add(lbl);
+				editorUI.push(lbl);
+
+				editorButtons.push({ x: dx, y: iy, w: dw, h: dh, action: item[2], group: "dropdown" });
+			});
+		}
+		
+		// Bottom palette: [ALL] [recent objects ...]   info   [eraser]
+		buildEditorBottomButtons();
+		addEditorLayer(11, drawEditorBottomBar);
+	}
 
     // Popup panels on top of everything
     if (editorPanel) {
@@ -3696,9 +5285,19 @@ function findCannonAt(c, r) {
     return -1;
 }
 
+function findWindAt(c, r) {
+    for (let i = editorWindZones.length - 1; i >= 0; i--) {
+        const w = editorWindZones[i];
+        if (c >= w.minC && c <= w.maxC && r >= w.minR && r <= w.maxR) return i;
+    }
+    return -1;
+}
+
 function paintTileAt(mx, my, isInitialClick) {
     if (editorPanel) return;
-    if (my < EDITOR_TOP_H || my > getHeight() - EDITOR_BOTTOM_H) return;
+    const minY = editorHideUI ? 0 : EDITOR_TOP_H;
+    const maxY = editorHideUI ? getHeight() : getHeight() - EDITOR_BOTTOM_H;
+    if (my < minY || my > maxY) return;
     let c = Math.floor(mx / TILE_SIZE);
     let r = Math.floor(my / TILE_SIZE);
     if (r < 0 || r >= 15 || c < 0 || c >= 20) return;
@@ -3789,6 +5388,34 @@ function paintTileAt(mx, my, isInitialClick) {
 		return;
 	}
 	
+	if (selectedTool === "W") {
+		if (isInitialClick) {
+			const hitIdx = findWindAt(c, r);
+			if (hitIdx >= 0) {
+				activeWindIdx = hitIdx;
+				windDragState = null;
+				renderEditor();
+				return;
+			}
+			editorWindZones.push({
+				minC: c, minR: r, maxC: c, maxR: r,
+				dir: editorLastWindDir,
+				speed: editorLastWindSpeed
+			});
+			activeWindIdx = editorWindZones.length - 1;
+			windDragState = { c, r };
+			renderEditor();
+		} else if (windDragState && activeWindIdx >= 0 && editorWindZones[activeWindIdx]) {
+			const wz = editorWindZones[activeWindIdx];
+			wz.minC = Math.min(windDragState.c, c);
+			wz.maxC = Math.max(windDragState.c, c);
+			wz.minR = Math.min(windDragState.r, r);
+			wz.maxR = Math.max(windDragState.r, r);
+			renderEditor();
+		}
+		return;
+	}
+	
     // 2. Eraser removes a track if one is under the cursor
     if (selectedTool === ".") {
         const lzIdx = findLaserAt(c, r);
@@ -3818,6 +5445,13 @@ function paintTileAt(mx, my, isInitialClick) {
             renderEditor();
             return;
         }
+		const wnIdx = findWindAt(c, r);
+		if (wnIdx >= 0) {
+			editorWindZones.splice(wnIdx, 1);
+			activeWindIdx = editorWindZones.length > 0 ? Math.min(activeWindIdx, editorWindZones.length - 1) : -1;
+			renderEditor();
+			return;
+		}
     }
 
     // 3. Normal single-tile placement
@@ -3841,9 +5475,19 @@ function activeEditorButtons() {
 }
 
 function handleEditorClick(mx, my) {
-    let b = activeEditorButtons().find(btn => editorHit(btn, mx, my));
+    if (suppressEditorClick) {
+        suppressEditorClick = false;
+        return;
+    }
+	
+    let b = activeEditorButtons().find(btn => editorMenuHit(btn, mx, my));
 
     if (!b) {
+        if (editorDropdownOpen) {
+            editorDropdownOpen = false;
+            renderEditor();
+            return;
+        }
         if (editorPanel) {
             // Clicking the dark area outside the panel closes it
             let p = editorMenuLayout.panel;
@@ -3856,12 +5500,14 @@ function handleEditorClick(mx, my) {
         if (GAME_STATE === "EDITOR") commitEditorLevel();
         return;
     }
+	
+	if (b.action !== "TOGGLE_DROPDOWN") editorDropdownOpen = false;
 
     const beforeClickSnap = createEditorSnapshot();
 
     const world = customWorlds[activeWorldIdx];
     switch (b.action) {
-        case "OPEN_MENU":    editorPanel = "objects"; renderEditor(); break;
+        case "OPEN_MENU":    editorPanel = "objects"; editorMenuScroll = 0; renderEditor(); break;
         case "OPEN_LEVELS":  editorPanel = "levels"; renderEditor(); break;
         case "OPEN_COLORS":  editorPanel = "colors"; renderEditor(); break;
         case "OPEN_HAZARD":  editorPanel = "hazard"; renderEditor(); break;
@@ -3888,6 +5534,7 @@ function handleEditorClick(mx, my) {
 				editorTracks = []; activeTrackIdx = -1;
 				editorLasers = []; activeLaserIdx = -1;
 				editorCannons = []; activeCannonIdx = -1; activeCycleType = null;
+				editorDarkRadius = 0; editorWindZones = []; activeWindIdx = -1;
                 renderEditor();
                 commitEditorLevel();
             }, "CLEAR");
@@ -3957,6 +5604,8 @@ function handleEditorClick(mx, my) {
                 renderEditor();
             }, { maxLen: 24 });
             break;
+		case "TOGGLE_DROPDOWN": editorDropdownOpen = !editorDropdownOpen; renderEditor(); break;
+		case "TOGGLE_ICE": editorIce = !editorIce; renderEditor(); break;
 		case "OPEN_TRACK":
             if (activeTrackIdx < 0 || !editorTracks[activeTrackIdx]) {
                 showMessage("No track selected", "Select Moving Box or Moving Orb and drag across tiles to draw a track.");
@@ -4092,6 +5741,119 @@ function handleEditorClick(mx, my) {
             editorPanel = null;
             renderEditor();
             break;
+		case "OPEN_DARK": editorPanel = "dark"; renderEditor(); break;
+		case "DK_TOGGLE": setDarkRadius(editorDarkRadius > 0 ? 0 : (editorLastDarkRadius || 115)); break;
+		case "DK_STEP":   setDarkRadius(editorDarkRadius + b.delta); break;
+		case "DK_SET":    setDarkRadius(b.value); break;
+		case "DK_SLIDER": setDarkFromX(mx); break;
+		case "DK_TYPE":
+			askText("Darkness spotlight radius (px)", String(editorDarkRadius), (input) => {
+				let v = parseInt(input);
+				if (isFinite(v) && v >= 0) setDarkRadius(v);
+			}, { maxLen: 4, filter: /[0-9]/, hint: "Pixels from player (0 = off, 65 = tiny, 115 = normal, 200 = wide)." });
+			break;
+        case "OPEN_WIND":
+            if (activeWindIdx < 0 || !editorWindZones[activeWindIdx]) {
+                showMessage("No wind zone", "Select Wind Box from ALL objects and drag across tiles to create one first.");
+                break;
+            }
+            editorPanel = "wind";
+            renderEditor();
+            break;
+        case "WN_SLIDER": setWindSpeedFromX(mx); break;
+        case "WN_STEP":   setWindSpeed((editorWindZones[activeWindIdx]?.speed || 1.6) + b.delta); break;
+        case "WN_SET":    setWindSpeed(b.value); break;
+        case "WN_ROTATE": {
+            const wz = editorWindZones[activeWindIdx];
+            if (wz) {
+                const dirs = ["R", "D", "L", "U"];
+                wz.dir = dirs[(dirs.indexOf(wz.dir) + 1) % 4];
+                editorLastWindDir = wz.dir;
+                renderEditor();
+            }
+            break;
+        }
+        case "WN_TYPE":
+            askText("Wind current speed", String(editorWindZones[activeWindIdx]?.speed || 1.6), (input) => {
+                let v = parseFloat(input);
+                if (isFinite(v) && v >= 0.2) setWindSpeed(v);
+            }, { maxLen: 6, filter: /[0-9.]/, hint: "Pixels per tick (e.g. 0.8 = breeze, 1.6 = steady, 3.0 = strong)." });
+            break;
+        case "WN_DELETE":
+            if (activeWindIdx >= 0) {
+                editorWindZones.splice(activeWindIdx, 1);
+                activeWindIdx = editorWindZones.length > 0 ? 0 : -1;
+            }
+            editorPanel = null;
+            renderEditor();
+            break;
+		case "OPEN_MUSIC":
+			editorPanel = "music";
+			renderEditor();
+			break;
+		case "BT_MODE": {
+			const bd = getActiveWorldBeat();
+			bd.mode = bd.mode === "byte" ? "float" : "byte";
+			saveCustomWorlds();
+			if (beatFn) startBeat(bd);
+			renderEditor();
+			break;
+			}
+		case "BT_RATE": {
+			const bd = getActiveWorldBeat();
+			bd.rate = b.rate;
+			saveCustomWorlds();
+			if (beatFn) startBeat(bd);
+			renderEditor();
+			break;
+		}
+		case "BT_RATE_TYPE": {
+			const bd = getActiveWorldBeat();
+			askText("Sample Rate (Hz)", String(bd.rate), (val) => {
+				const r = parseInt(val);
+				if (isFinite(r) && r >= 1000 && r <= 48000) {
+					bd.rate = r;
+					saveCustomWorlds();
+					if (beatFn) startBeat(bd);
+					renderEditor();
+				}
+			}, { maxLen: 5, filter: /[0-9]/, hint: "Enter sample rate between 1000 and 48000 (e.g. 8000, 11025, 44100)." });
+		break;
+		}
+		case "BT_CODE": {
+			const bd = getActiveWorldBeat();
+			showDialog({
+				type: "code", title: "Enter Bytebeat / Floatbeat Formula", value: bd.code, maxLen: 2000,
+				text: "Use variable t (e.g. t*(t>>5|t>>8) for bytebeat or sin(t/10) for floatbeat).",
+				onOk: (val) => {
+					bd.code = String(val || "").trim();
+					saveCustomWorlds();
+					if (bd.code) startBeat(bd);
+					else stopBeat();
+					renderEditor();
+				},
+				buttons: [
+					{ label: "CANCEL", color: "#555", run: "cancel" },
+					{ label: "SAVE", color: "forestgreen", run: "ok" }
+				]
+			});
+			break;
+		}
+		case "BT_TEST": {
+			const bd = getActiveWorldBeat();
+			if (beatFn) stopBeat();
+			else startBeat(bd);
+			renderEditor();
+			break;
+		}
+		case "BT_CLEAR": {
+			const bd = getActiveWorldBeat();
+			bd.code = "";
+			stopBeat();
+			saveCustomWorlds();
+			renderEditor();
+			break;
+		}
     }
     if (GAME_STATE === "EDITOR") commitEditorLevel();
 }
@@ -4111,6 +5873,16 @@ function handleEditorKey(e) {
             return;
         }
     }
+	
+	if (e.key === "h" || e.key === "H" || e.key === "Tab") {
+		e.preventDefault();
+		if (!editorPanel) {
+			editorHideUI = !editorHideUI;
+			editorDropdownOpen = false;
+			renderEditor();
+		}
+		return;
+	}
 
     if (e.key === "Escape") {
         if (editorPanel) {
@@ -4124,14 +5896,25 @@ function handleEditorKey(e) {
 
     if (e.key === "m" || e.key === "M") {
         editorPanel = editorPanel === "objects" ? null : "objects";
+		editorMenuScroll = 0;
         renderEditor();
     }
 }
 
 // Click-and-drag painting + hover tracking
 canvas.addEventListener("mousedown", (e) => {
+    suppressEditorClick = false;
     if (GAME_STATE !== "EDITOR" || dialog) return;
     const pos = editorCanvasPos(e);
+
+    if (editorPanel === "objects" && editorMenuLayout && editorMenuLayout.scrollbar) {
+        const sb = editorMenuLayout.scrollbar;
+        if (pos.x >= sb.x - 4 && pos.x <= sb.x + sb.w + 4 && pos.y >= sb.y && pos.y <= sb.y + sb.h) {
+            editorMenuScrollDrag = true;
+            editorMenuScroll = Math.max(0, Math.min(editorMenuMaxScroll, ((pos.y - sb.y) / sb.h) * editorMenuMaxScroll));
+            return;
+        }
+    }
     if (editorPanel === "hazard") {
         const s = editorButtons.find(btn => btn.action === "HZ_SLIDER" && editorHit(btn, pos.x, pos.y));
         if (s) {
@@ -4140,7 +5923,7 @@ canvas.addEventListener("mousedown", (e) => {
         }
         return;
     }
-	if (editorPanel === "track") {
+    if (editorPanel === "track") {
         const t = editorButtons.find(btn => btn.action === "TR_SLIDER" && editorHit(btn, pos.x, pos.y));
         if (t) {
             editorSliderDrag = true;
@@ -4148,7 +5931,7 @@ canvas.addEventListener("mousedown", (e) => {
         }
         return;
     }
-	if (editorPanel === "laser") {
+    if (editorPanel === "laser") {
         const l = editorButtons.find(btn => btn.action === "LZ_SLIDER" && editorHit(btn, pos.x, pos.y));
         if (l) {
             editorSliderDrag = true;
@@ -4156,7 +5939,7 @@ canvas.addEventListener("mousedown", (e) => {
         }
         return;
     }
-	if (editorPanel === "cannon") {
+    if (editorPanel === "cannon") {
         const cn = editorButtons.find(btn => btn.action === "CN_SLIDER" && editorHit(btn, pos.x, pos.y));
         if (cn) {
             editorSliderDrag = true;
@@ -4164,14 +5947,41 @@ canvas.addEventListener("mousedown", (e) => {
         }
         return;
     }
-    // Only start a paint-drag if the press began on the grid (not on a button or a panel)
-    isMouseDown = !editorPanel &&
-        pos.y >= EDITOR_TOP_H && pos.y <= getHeight() - EDITOR_BOTTOM_H;
-	if (isMouseDown) {
-		pendingSnapshot = createEditorSnapshot();
-		paintTileAt(pos.x, pos.y, true);
-	}
+    if (editorPanel === "dark") {
+        const d = editorButtons.find(btn => btn.action === "DK_SLIDER" && editorHit(btn, pos.x, pos.y));
+        if (d) {
+            editorSliderDrag = true;
+            setDarkFromX(pos.x);
+        }
+        return;
+    }
+    if (editorPanel === "wind") {
+        const w = editorButtons.find(btn => btn.action === "WN_SLIDER" && editorHit(btn, pos.x, pos.y));
+        if (w) {
+            editorSliderDrag = true;
+            setWindSpeedFromX(pos.x);
+        }
+        return;
+    }
+
+    // Only start a paint-drag if the press began on the grid (not on a button or dropdown)
+    if (!editorPanel && !editorDropdownOpen) {
+        const minY = editorHideUI ? 0 : EDITOR_TOP_H;
+        const maxY = editorHideUI ? getHeight() : getHeight() - EDITOR_BOTTOM_H;
+        isMouseDown = pos.y >= minY && pos.y <= maxY;
+        if (isMouseDown) {
+            pendingSnapshot = createEditorSnapshot();
+            paintTileAt(pos.x, pos.y, true);
+        }
+    }
 });
+
+canvas.addEventListener("wheel", (e) => {
+    if (GAME_STATE === "EDITOR" && editorPanel === "objects" && editorMenuMaxScroll > 0) {
+        e.preventDefault();
+        editorMenuScroll = Math.max(0, Math.min(editorMenuMaxScroll, editorMenuScroll + e.deltaY * 0.5));
+    }
+}, { passive: false });
 
 canvas.addEventListener("mousemove", (e) => {
     if (GAME_STATE !== "EDITOR") {
@@ -4181,15 +5991,23 @@ canvas.addEventListener("mousemove", (e) => {
     const pos = editorCanvasPos(e);
     editorMouse.x = pos.x;
     editorMouse.y = pos.y;
+
+    if (editorMenuScrollDrag && editorMenuLayout && editorMenuLayout.scrollbar) {
+        const sb = editorMenuLayout.scrollbar;
+        editorMenuScroll = Math.max(0, Math.min(editorMenuMaxScroll, ((pos.y - sb.y) / sb.h) * editorMenuMaxScroll));
+        return;
+    }
     if (editorSliderDrag) {
         if (editorPanel === "track") setTrackSpeedFromX(pos.x);
         else if (editorPanel === "laser") setLaserIntervalFromX(pos.x);
         else if (editorPanel === "cannon") setCannonIntervalFromX(pos.x);
+        else if (editorPanel === "wind") setWindSpeedFromX(pos.x);
+        else if (editorPanel === "dark") setDarkFromX(pos.x);
         else setHazardFromX(pos.x);
     }
     if (isMouseDown) paintTileAt(pos.x, pos.y, false);
 
-    const onButton = activeEditorButtons().some(btn => editorHit(btn, pos.x, pos.y));
+    const onButton = activeEditorButtons().some(btn => editorMenuHit(btn, pos.x, pos.y));
     canvas.style.cursor = onButton ? "pointer" : "default";
 });
 
@@ -4199,10 +6017,15 @@ canvas.addEventListener("mouseleave", () => {
 });
 
 window.addEventListener("mouseup", () => {
+    if (editorMenuScrollDrag || editorSliderDrag) {
+        suppressEditorClick = true;
+    }
     isMouseDown = false;
     editorSliderDrag = false;
-    editorTracks = editorTracks.filter(t => t.points.length >= 2); 
+    editorMenuScrollDrag = false;
+    editorTracks = editorTracks.filter(t => t.points.length >= 2);
     activeTrackIdx = Math.min(activeTrackIdx, editorTracks.length - 1);
+    windDragState = null;
     if (GAME_STATE === "EDITOR") {
         if (pendingSnapshot && pendingSnapshot !== createEditorSnapshot()) {
             pushUndoSnapshot(pendingSnapshot);
@@ -4214,7 +6037,7 @@ window.addEventListener("mouseup", () => {
 
 const LEVEL_CODE_PREFIX = "CD2";
 const WORLD_CODE_PREFIX = "CDW1";
-const LEVEL_CODE_TILES = ".#XCDKLFHTSP";
+const LEVEL_CODE_TILES = ".#XCDKLFHTSPM123456AEGRVUQ";
 const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 function bytesToB64(bytes) {
@@ -4257,29 +6080,19 @@ function levelChecksum(bytes) {
 
 const LASER_DIRS = ["D", "R", "U", "L"];
 
-function encodeLevelBytes(gridRows, theme, hazardSpeed, tracks, lasersList, cannonsList) {
+function encodeLevelBytes(gridRows, theme, hazardSpeed, tracks, lasersList, cannonsList, iceFlag, darkRadius, windList) {
     const flat = gridRows.join("");
     const idx = [];
     for (const ch of flat) {
         const t = LEVEL_CODE_TILES.indexOf(ch);
         idx.push(t < 0 ? 0 : t);
     }
-    const packed = [];
-    for (let i = 0; i < idx.length; i += 2) {
-        packed.push((idx[i] << 4) | (i + 1 < idx.length ? idx[i + 1] : 0));
-    }
-    const rle = [];
-    for (let i = 0; i < idx.length;) {
-        let j = i;
-        while (j < idx.length && idx[j] === idx[i] && j - i < 16) j++;
-        rle.push((idx[i] << 4) | (j - i - 1));
-        i = j;
-    }
-    const useRle = rle.length < packed.length;
     const speed = Math.max(0, Math.min(9900, Math.round(hazardSpeed * 100)));
-    const out = [useRle ? 1 : 0, theme, speed >> 8, speed & 255].concat(useRle ? rle : packed);
+    const themeByte = (theme & 63) | (iceFlag ? 128 : 0) | (darkRadius > 0 ? 64 : 0);
 
-    // 1. Moving tracks
+    // Mode 2: 1 byte per tile (supports >16 tile types cleanly)
+    const out = [2, themeByte, speed >> 8, speed & 255].concat(idx);
+
     const validTracks = sanitizeTracks(tracks);
     out.push(validTracks.length);
     for (const tr of validTracks) {
@@ -4287,12 +6100,9 @@ function encodeLevelBytes(gridRows, theme, hazardSpeed, tracks, lasersList, cann
         const tSpd = Math.max(1, Math.min(9900, Math.round(tr.speed * 100)));
         out.push(tSpd >> 8, tSpd & 255);
         out.push(tr.points.length);
-        for (const pt of tr.points) {
-            out.push(pt.c, pt.r);
-        }
+        for (const pt of tr.points) out.push(pt.c, pt.r);
     }
 
-    // 2. Pulsing lasers (1B count + per laser: c, r, dirIdx, intervalMs (2B), activeMs (2B), offsetMs (2B))
     const validLasers = sanitizeLasers(lasersList);
     out.push(validLasers.length);
     for (const lz of validLasers) {
@@ -4301,7 +6111,8 @@ function encodeLevelBytes(gridRows, theme, hazardSpeed, tracks, lasersList, cann
         out.push((lz.activeMs >> 8) & 255, lz.activeMs & 255);
         out.push((lz.offsetMs >> 8) & 255, lz.offsetMs & 255);
     }
-	const validCannons = sanitizeCannons(cannonsList);
+
+    const validCannons = sanitizeCannons(cannonsList);
     out.push(validCannons.length);
     for (const cn of validCannons) {
         out.push(cn.c, cn.r, Math.max(0, LASER_DIRS.indexOf(cn.dir)));
@@ -4310,14 +6121,25 @@ function encodeLevelBytes(gridRows, theme, hazardSpeed, tracks, lasersList, cann
         out.push((bSpd >> 8) & 255, bSpd & 255);
         out.push((cn.offsetMs >> 8) & 255, cn.offsetMs & 255);
     }
+
+    const validWinds = sanitizeWindZones(windList);
+    out.push(validWinds.length);
+    for (const wz of validWinds) {
+        out.push(wz.minC, wz.minR, wz.maxC, wz.maxR, Math.max(0, LASER_DIRS.indexOf(wz.dir)));
+        const wSpd = Math.max(10, Math.min(2000, Math.round(wz.speed * 100)));
+        out.push((wSpd >> 8) & 255, wSpd & 255);
+    }
+	out.push(Math.max(0, Math.min(255, Math.round((parseInt(darkRadius) || 0) / 5))));
     return out;
 }
 
 function decodeLevelBytes(bytes, offset) {
     if (offset + 4 > bytes.length) return null;
     const mode = bytes[offset];
-    const theme = bytes[offset + 1];
-    if (mode > 1 || theme < 1 || theme > TOTAL_WORLDS) return null;
+    const ice = (bytes[offset + 1] & 128) !== 0;
+    const dark = (bytes[offset + 1] & 64) !== 0;
+    const theme = bytes[offset + 1] & 63;
+    if (mode > 2 || theme < 1 || theme > TOTAL_WORLDS) return null;
     const speed = ((bytes[offset + 2] << 8) | bytes[offset + 3]) / 100;
     const idx = [];
     let pos = offset + 4;
@@ -4325,19 +6147,18 @@ function decodeLevelBytes(bytes, offset) {
         const b = bytes[pos++];
         if (mode === 0) {
             idx.push(b >> 4, b & 15);
-        } else {
+        } else if (mode === 1) {
             const run = (b & 15) + 1;
             for (let k = 0; k < run; k++) idx.push(b >> 4);
+        } else {
+            idx.push(b);
         }
     }
     if (idx.length !== 300 || idx.some(t => t >= LEVEL_CODE_TILES.length)) return null;
     const flat = idx.map(t => LEVEL_CODE_TILES[t]).join("");
     const grid = [];
-    for (let r = 0; r < 15; r++) {
-        grid.push(flat.slice(r * 20, (r + 1) * 20));
-    }
+    for (let r = 0; r < 15; r++) grid.push(flat.slice(r * 20, (r + 1) * 20));
 
-    // 1. Read tracks
     const tracks = [];
     if (pos < bytes.length) {
         const trackCount = bytes[pos++];
@@ -4349,21 +6170,17 @@ function decodeLevelBytes(bytes, offset) {
             const ptCount = bytes[pos++];
             if (ptCount < 2 || pos + ptCount * 2 > bytes.length) return null;
             const pts = [];
-            for (let k = 0; k < ptCount; k++) {
-                pts.push({ c: bytes[pos++], r: bytes[pos++] });
-            }
+            for (let k = 0; k < ptCount; k++) pts.push({ c: bytes[pos++], r: bytes[pos++] });
             tracks.push({ type: tType, speed: tSpd, points: pts });
         }
     }
 
-    // 2. Read lasers (optional for older codes)
     const lasersOut = [];
     if (pos < bytes.length) {
         const laserCount = bytes[pos++];
         for (let l = 0; l < laserCount; l++) {
             if (pos + 9 > bytes.length) return null;
-            const c = bytes[pos++];
-            const r = bytes[pos++];
+            const c = bytes[pos++], r = bytes[pos++];
             const dir = LASER_DIRS[bytes[pos++]] || "D";
             const intervalMs = (bytes[pos] << 8) | bytes[pos + 1]; pos += 2;
             const activeMs = (bytes[pos] << 8) | bytes[pos + 1]; pos += 2;
@@ -4371,21 +6188,38 @@ function decodeLevelBytes(bytes, offset) {
             lasersOut.push({ c, r, dir, intervalMs, activeMs, offsetMs });
         }
     }
-	const cannonsOut = [];
+
+    const cannonsOut = [];
+    if (pos < bytes.length) {
+        const cannonCount = bytes[pos++];
+        for (let i = 0; i < cannonCount; i++) {
+            if (pos + 9 > bytes.length) return null;
+            const c = bytes[pos++], r = bytes[pos++];
+            const dir = LASER_DIRS[bytes[pos++]] || "D";
+            const intervalMs = (bytes[pos] << 8) | bytes[pos + 1]; pos += 2;
+            const bulletSpeed = ((bytes[pos] << 8) | bytes[pos + 1]) / 100; pos += 2;
+            const offsetMs = (bytes[pos] << 8) | bytes[pos + 1]; pos += 2;
+            cannonsOut.push({ c, r, dir, intervalMs, bulletSpeed, offsetMs });
+        }
+    }
+
+    const windsOut = [];
+    if (pos < bytes.length) {
+        const windCount = bytes[pos++];
+        for (let i = 0; i < windCount; i++) {
+            if (pos + 7 > bytes.length) return null;
+            const minC = bytes[pos++], minR = bytes[pos++], maxC = bytes[pos++], maxR = bytes[pos++];
+            const dir = LASER_DIRS[bytes[pos++]] || "R";
+            const wSpd = ((bytes[pos] << 8) | bytes[pos + 1]) / 100; pos += 2;
+            windsOut.push({ minC, minR, maxC, maxR, dir, speed: wSpd });
+        }
+    }
+	let darkRadius = dark ? 115 : 0; // backwards-compatible default if bit 6 was set
 	if (pos < bytes.length) {
-		const cannonCount = bytes[pos++];
-		for (let i = 0; i < cannonCount; i++) {
-			if (pos + 9 > bytes.length) return null;
-			const c = bytes[pos++];
-			const r = bytes[pos++];
-			const dir = LASER_DIRS[bytes[pos++]] || "D";
-			const intervalMs = (bytes[pos] << 8) | bytes[pos + 1]; pos += 2;
-			const bulletSpeed = ((bytes[pos] << 8) | bytes[pos + 1]) / 100; pos += 2;
-			const offsetMs = (bytes[pos] << 8) | bytes[pos + 1]; pos += 2;
-			cannonsOut.push({ c, r, dir, intervalMs, bulletSpeed, offsetMs });
-		}
+		darkRadius = bytes[pos++] * 5;
 	}
-    return { theme, speed, grid, tracks, lasers: lasersOut, cannons: cannonsOut, nextOffset: pos };
+	
+	return { theme, speed, ice, dark: darkRadius, grid, tracks, lasers: lasersOut, cannons: cannonsOut, winds: windsOut, nextOffset: pos };
 }
 
 function pushTextBytes(arr, str) {
@@ -4407,7 +6241,7 @@ function exportWorldCode() {
     commitEditorLevel();
     const world = customWorlds[activeWorldIdx];
     if (!world) {
-        const bytes = encodeLevelBytes(editorGrid.map(r => r.join("")), editorTheme, editorHazardSpeed, editorTracks, editorLasers, editorCannons);
+        const bytes = encodeLevelBytes(editorGrid.map(r => r.join("")), editorTheme, editorHazardSpeed, editorTracks, editorLasers, editorCannons, editorIce, editorDarkRadius, editorWindZones);
         bytes.push(levelChecksum(bytes));
         return LEVEL_CODE_PREFIX + bytesToB64(bytes);
     }
@@ -4416,11 +6250,11 @@ function exportWorldCode() {
     pushTextBytes(bytes, world.name);
     bytes.push(world.levels.length);
 
-    for (const lv of world.levels) {
-        pushTextBytes(bytes, lv.name || "");
-        const lvBytes = encodeLevelBytes(lv.grid, lv.theme, lv.speed, lv.tracks, lv.lasers, lv.cannons);
-        for (const b of lvBytes) bytes.push(b);
-    }
+	for (const lv of world.levels) {
+		pushTextBytes(bytes, lv.name || "");
+		const lvBytes = encodeLevelBytes(lv.grid, lv.theme, lv.speed, lv.tracks, lv.lasers, lv.cannons, lv.ice, lv.dark, lv.winds);
+		for (const b of lvBytes) bytes.push(b);
+	}
 
     bytes.push(levelChecksum(bytes));
     return WORLD_CODE_PREFIX + bytesToB64(bytes);
@@ -4456,14 +6290,17 @@ function importLevelCode(code) {
             pos = lvData.nextOffset;
 
             newLevels.push({
-                name: cleanName(lNameRes.text, ""),
-                grid: lvData.grid,
-                theme: lvData.theme,
-                speed: lvData.speed,
+				name: cleanName(lNameRes.text, ""),
+				grid: lvData.grid,
+				theme: lvData.theme,
+				speed: lvData.speed,
+				ice: !!lvData.ice,
 				tracks: lvData.tracks || [],
 				lasers: lvData.lasers || [],
-				cannons: lvData.cannons || []
-            });
+				cannons: lvData.cannons || [],
+				dark: lvData.dark || 0,
+				winds: lvData.winds || []
+			});
         }
 
         if (pos !== bytes.length) return bad("boi theres extra data after the code.");
@@ -4486,7 +6323,7 @@ function importLevelCode(code) {
         theme = Math.max(1, Math.min(TOTAL_WORLDS, parseInt(parts[1]) || 1));
         speed = Math.max(0, parseFloat(parts[2]) || 0);
         grid = [];
-		editorTracks = []; activeTrackIdx = -1; editorLasers = []; activeLaserIdx = -1; editorCannons = []; activeCannonIdx = -1; activeCycleType = null;
+		editorTracks = []; activeTrackIdx = -1; editorLasers = []; activeLaserIdx = -1; editorCannons = []; activeCannonIdx = -1; activeCycleType = null; editorIce = false; editorDarkRadius = 0; editorWindZones = []; activeWindIdx = -1;
         for (let r = 0; r < 15; r++) grid.push(parts[3].slice(r * 20, (r + 1) * 20));
     } else if (code.indexOf(LEVEL_CODE_PREFIX) === 0) {
         const bytes = b64ToBytes(code.slice(LEVEL_CODE_PREFIX.length));
@@ -4498,6 +6335,7 @@ function importLevelCode(code) {
         theme = decoded.theme;
         speed = decoded.speed;
         grid = decoded.grid;
+		editorIce = !!decoded.ice;
         editorTracks = decoded.tracks || [];
         activeTrackIdx = editorTracks.length > 0 ? 0 : -1;
 		editorLasers = sanitizeLasers(decoded.lasers);
@@ -4505,6 +6343,9 @@ function importLevelCode(code) {
 		editorCannons = sanitizeCannons(decoded.cannons);
 		activeCannonIdx = editorCannons.length > 0 ? 0 : -1;
 		activeCycleType = activeCannonIdx >= 0 ? "cannon" : (activeLaserIdx >= 0 ? "laser" : null);
+		editorDarkRadius = decoded.dark || 0;
+		editorWindZones = decoded.winds || [];
+		activeWindIdx = editorWindZones.length > 0 ? 0 : -1;
     } else {
         return bad("boi that litterally isn't even a valid code.");
     }
@@ -4584,11 +6425,11 @@ function currentCustomData() {
     if (customRun.mode === "world") {
         let w = customWorlds[customRun.worldIdx];
         let lv = w && w.levels[customRun.levelIdx];
-        if (lv) return { name: lv.name, grid: lv.grid, theme: lv.theme, speed: lv.speed, tracks: lv.tracks || [], lasers: lv.lasers || [], cannons: lv.cannons || [], count: w.levels.length };
+        if (lv) return { name: lv.name, grid: lv.grid, theme: lv.theme, speed: lv.speed, tracks: lv.tracks || [], lasers: lv.lasers || [], cannons: lv.cannons || [], ice: !!lv.ice, dark: Math.max(0, parseInt(lv.dark) || 0), winds: lv.winds || [], count: w.levels.length };
     }
     let w = customWorlds[activeWorldIdx];
     let lv = w && w.levels[activeLevelIdx];
-    return { name: lv ? lv.name : "", grid: editorGrid.map(r => r.join("")), theme: editorTheme, speed: editorHazardSpeed, tracks: sanitizeTracks(editorTracks), lasers: sanitizeLasers(editorLasers), cannons: sanitizeCannons(editorCannons), count: 1 };
+    return { name: lv ? lv.name : "", grid: editorGrid.map(r => r.join("")), theme: editorTheme, speed: editorHazardSpeed, tracks: sanitizeTracks(editorTracks), lasers: sanitizeLasers(editorLasers), cannons: sanitizeCannons(editorCannons), ice: editorIce, dark: editorDarkRadius, winds: sanitizeWindZones(editorWindZones), count: 1 };
 }
 
 function playCustomLevel(opts) {
@@ -4610,6 +6451,8 @@ function playCustomLevel(opts) {
     DOOR_COLOR = theme.door;
     GUI_COLOR = theme.gui;
     background.setColor(BACKGROUND_COLOR);
+	
+	resetPowerUpStates();
 
     GAME_STATE = "CUSTOM_PLAY";
     if (!opts.keepHp) hp = MAX_HP;
@@ -4649,6 +6492,11 @@ function playCustomLevel(opts) {
     // Load map without letting 'P' overwrite the spawn we just found
     let mapStrings = data.grid.map(row => row.replace("P", "."));
     loadMap(mapStrings);
+	setIceFloor(!!data.ice);
+	setDarkness(data.dark || 0);
+	if (Array.isArray(data.winds)) {
+		for (const wz of data.winds) addWindZone(wz.minC, wz.minR, wz.maxC, wz.maxR, wz.dir, wz.speed);
+	}
     if (data.speed > 0) {
         addHazardWall(data.speed);
     }
@@ -4675,6 +6523,8 @@ function playCustomLevel(opts) {
     }
     levelText.setText(label);
     levelText.setPosition(getWidth() - 20 - levelText.getWidth(), 35);
+	const cw = customWorlds[customRun.mode === "world" ? customRun.worldIdx : activeWorldIdx];
+	startBeat(cw && cw.beat ? cw.beat : null);
     resetPlayerPos();
 }
 
@@ -4736,12 +6586,37 @@ function loadMap(map) {
                 addItem(x, y, "time");
             } else if (tile == "S") {
                 addItem(x, y, "speed");
+			} else if (tile == "R") {
+				addItem(x, y, "shrink");
+			} else if (tile == "V") {
+				addItem(x, y, "phase");
+			} else if (tile == "U") {
+				addItem(x, y, "shield");
+			} else if (tile == "Q") {
+				addItem(x, y, "precision");
             } else if (tile == "L") {
                 addLockedDoor(x, y, TILE_SIZE, TILE_SIZE);
             } else if (tile == "K") {
                 addKey(x, y, false);
             } else if (tile == "F") {
                 addKey(x, y, true);
+			} else if (tile == "1") {
+				addColorPickup(x, y, "cyan");
+			} else if (tile == "2") {
+				addColorPickup(x, y, "magenta");
+			} else if (tile == "3") {
+				addColorPickup(x, y, "yellow");
+			} else if (tile == "4") {
+				addColorGate(x, y, "cyan");
+			} else if (tile == "5") {
+				addColorGate(x, y, "magenta");
+			} else if (tile == "6") {
+				addColorGate(x, y, "yellow");
+			} else if (tile == "M") {
+				addPushBlock(x, y);
+			} else if (tile == "A" || tile == "E" || tile == "G") {
+                const pairMap = { A: "A", E: "B", G: "C" };
+                addPortal(column, row, pairMap[tile]);
             } else if (tile == "P") {
 				spawnX = x + (TILE_SIZE - PLAYER_SIZE) / 2;
 				spawnY = y + (TILE_SIZE - PLAYER_SIZE) / 2;
@@ -4772,6 +6647,8 @@ function W1L1() {
         "####################",
         ]
     loadMap(map);
+    addTutorialText("Move with WASD or Arrow Keys", 145, "13pt Verdana");
+	addTutorialText("Reach the exit door on the right  |  Press R to restart", 475, "11pt Verdana");
     levelText.setText("1-1");
 }
 
@@ -4970,6 +6847,7 @@ function W2L1() {
         "####################",
         ]
     loadMap(map);
+	addTutorialText("Press SPACE or SHIFT to Dash through red obstacles", 145, "12pt Verdana");
     levelText.setText("2-1");
 }
 
@@ -6757,6 +8635,1225 @@ function W9L9() {
 	addCannon(11, 10, "R", 1100, 6.0, 275);
 	addCannon(14, 8, "L", 1100, 6.0, 825);
 	levelText.setText("9-F");
+}
+
+function W10L1() {
+    let map = [
+        "####################",
+        "#...X....##....X...#",
+        "#...X..######..X...#",
+        "#...#..X....X..#...#",
+        "#...#..X....X..#...#",
+        "#..###.X....X.###..#",
+        "#....X.#....#.X....#",
+        "#P...X########X....D",
+        "#....X.#....#.X....#",
+        "#..###.X....X.###..#",
+        "#...#..X....X..#...#",
+        "#...#..X....X..#...#",
+        "#...X..######..X...#",
+        "#...X....##...TX...#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    levelText.setText("10-1");
+}
+
+function W10L2() {
+    let map = [
+        "####################",
+        "#....C.HX..X..C....#",
+        "#..######..######..#",
+        "#..#..C......C..#..#",
+        "#XX#............#XX#",
+        "#..X.....##.....#..#",
+        "#..#.....##.....#..#",
+        "#P.#XXXXXXXXXXXX#..D",
+        "#..#.....##.....#..#",
+        "#..X.....##.....#..#",
+        "#XX#............#XX#",
+        "#..#..C......C..#..#",
+        "#..######..######..#",
+        "#....C..X..X.......#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    levelText.setText("10-2");
+}
+
+function W10L3() {
+    let map = [
+        "####################",
+        "#S.X.........#.....#",
+        "####.........#..####",
+        "#..#.........#..#..#",
+        "#..#...#######..##.#",
+        "#..X............X#.#",
+        "#..X....C..C....X#.#",
+        "#P.#.....XX.....X#.D",
+        "#..X....C..C....X#.#",
+        "#..X............X#.#",
+        "#..#..#######...##.#",
+        "#..#..#.........#..#",
+        "####..#.........#XX#",
+        "#..X..#............#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.45);
+    addLaser(5, 1, "D", 1800, 750, 0);
+    addLaser(9, 1, "D", 1800, 750, 600);
+    addLaser(7, 13, "U", 1800, 750, 300);
+    addLaser(12, 13, "U", 1800, 750, 900);
+    addLaser(18, 3, "D", 3000, 750, 0);
+    levelText.setText("10-3");
+}
+
+function W10L4() {
+    let map = [
+        "####################",
+        "#....#..#..#..#....#",
+        "#...H#..X..#..#....#",
+        "#..###..#..#..###..#",
+        "#.......##X#.......#",
+        "#.......#..#.......#",
+        "#....X..#..#..X....#",
+        "#P...X..#..#..X....D",
+        "#....X..#..#..X....#",
+        "#.......#..#.......#",
+        "#.......#X##.......#",
+        "#..###..#..#..###..#",
+        "#....#..#..X..#H...#",
+        "#....#..#..#..#....#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addTrackObstacle("C", [{ c: 3, r: 1 }, { c: 3, r: 13 }], 3.6);
+    addTrackObstacle("X", [{ c: 16, r: 13 }, { c: 16, r: 1 }], 3.6);
+    addTrackObstacle("C", [{ c: 2, r: 5 }, { c: 17, r: 5 }], 4.0);
+    addTrackObstacle("C", [{ c: 17, r: 9 }, { c: 2, r: 9 }], 4.0);
+    levelText.setText("10-4");
+}
+
+function W10L5() {
+    let map = [
+        "####################",
+        "#F.......#.......K.#",
+        "#........#.........#",
+        "###.###..X..###.####",
+        "#...F.........F....#",
+        "#..................#",
+        "#.......#X#........#",
+        "#P....C.#H#.C....C.#",
+        "#.......#X#........#",
+        "#..................#",
+        "#...F.........F....#",
+        "###.###..X..###.####",
+        "DL.......#.........#",
+        "#F.......#.......F.#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addTrackObstacle("C", [{ c: 6, r: 2 }, { c: 13, r: 2 }], 3.2);
+    addTrackObstacle("C", [{ c: 13, r: 12 }, { c: 6, r: 12 }], 3.2);
+    addLaser(15, 1, "D", 1600, 650, 0);
+    addCannon(3, 13, "U", 1600, 4.0, 0);
+    levelText.setText("10-5");
+}
+
+function W10L6() {
+    let map = [
+        "####################",
+        "#......#.X..#......#",
+        "#...##.#.X..#.##...D",
+        "#...X....X.....#...#",
+        "#...X....X.....X...#",
+        "#C.C#...####...#...#",
+        "#...#...X..X...#...#",
+        "#P..#...X.TX...#...#",
+        "#...#...X..X...#...#",
+        "#C.C#...####...#...#",
+        "#...X.....X....X...#",
+        "#...X.....X....#...#",
+        "#...##.#..X.#.##...#",
+        "#......#..X.#......#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addCannon(6, 1, "D", 1250, 4.8, 0);
+    addCannon(13, 1, "D", 1250, 4.8, 625);
+    addCannon(6, 13, "U", 1250, 4.8, 625);
+    addCannon(13, 13, "U", 1250, 4.8, 0);
+    addCannon(18, 4, "L", 1400, 5.2, 300);
+    addCannon(18, 10, "L", 1400, 5.2, 1000);
+    levelText.setText("10-6");
+}
+
+function W10L7() {
+    let map = [
+        "####################",
+        "#....X........X....#",
+        "#....#........#....#",
+        "#....#...XX...#....#",
+        "#....T...XX...#....#",
+        "############X#####X#",
+        "#........##......#.#",
+        "#P........X......#.D",
+        "#........##......#.#",
+        "######...##...######",
+        "#....#....X...#....#",
+        "#....#....X...#....#",
+        "#....#...##...#...H#",
+        "#...SX...##...X....#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.65);
+    addTrackObstacle("C", [{ c: 6, r: 1 }, { c: 6, r: 13 }], 3.5);
+    addTrackObstacle("C", [{ c: 13, r: 13 }, { c: 13, r: 1 }], 3.5);
+    addTrackObstacle("X", [{ c: 7, r: 6 }, { c: 7, r: 7 }, { c: 8, r: 7 }, { c: 9, r: 7 }, { c: 10, r: 7 }, { c: 11, r: 7 }, { c: 12, r: 7 }, { c: 12, r: 6 }], 2.0);
+    levelText.setText("10-7");
+}
+
+function W10L8() {
+    let map = [
+        "####################",
+        "#K.............#..F#",
+        "#..............#...#",
+        "#...#####.######...#",
+        "#...#..C....C..#...#",
+        "#..............#...#",
+        "#...#...####...#...#",
+        "#P..X...X..X...X..LD",
+        "#...#...####...#...#",
+        "#...#..............#",
+        "#...#..C....C..#...#",
+        "#...######.#####...#",
+        "#...#.............S#",
+        "#F..#.............H#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addTrackObstacle("X", [{ c: 2, r: 2 }, { c: 17, r: 2 }, { c: 17, r: 12 }, { c: 2, r: 12 }], 4.2);
+    addTrackObstacle("X", [{ c: 17, r: 12 }, { c: 2, r: 12 }, { c: 2, r: 2 }, { c: 17, r: 2 }], 4.2);
+    addLaser(9, 1, "D", 1400, 550, 0);
+    addLaser(10, 13, "U", 1400, 550, 700);
+    addCannon(1, 5, "R", 1200, 5.0, 0);
+    addCannon(18, 9, "L", 1200, 5.0, 600);
+    levelText.setText("10-8");
+}
+
+function W10L9() {
+    let map = [
+        "XXXXXXXXXXXXXXXXXXXX",
+        "X..F..#......#..K..X",
+        "X.....#......#.....X",
+        "X..###X......X###..X",
+        "X..................X",
+        "X.......####.......X",
+        "X......X....X...XXXX",
+        "XP.....X.H..X.....LD",
+        "X......X....X...XXXX",
+        "X.......####.......X",
+        "X..................X",
+        "X..###X......X###..X",
+        "X....T#......#....SX",
+        "X..F..#......#..F..X",
+        "XXXXXXXXXXXXXXXXXXXX",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.45);
+    addTrackObstacle("C", [{ c: 15, r: 12 }, { c: 15, r: 2 }], 3.8);
+    addTrackObstacle("X", [{ c: 6, r: 4 }, { c: 13, r: 4 }], 3.6);
+    addTrackObstacle("X", [{ c: 13, r: 10 }, { c: 6, r: 10 }], 3.6);
+    addLaser(7, 1, "D", 1500, 580, 0);
+    addLaser(12, 13, "U", 1500, 580, 750);
+    addCannon(1, 4, "R", 1150, 5.5, 0);
+    addCannon(18, 10, "L", 1150, 5.5, 575);
+    levelText.setText("10-F");
+}
+
+function W11L1() {
+    let map = [
+        "####################",
+        "#.......XXXX.......#",
+        "#....#..XXXX..#....#",
+        "#..###..#..#..###..#",
+        "#..#....#..#...H#..#",
+        "#..####.X..X.####..#",
+        "#..#.......X....#..#",
+        "#P.#....####....#..D",
+        "#..#....X.......#..#",
+        "#..####.X..X.####..#",
+        "#..#....#..#....#..#",
+        "#..###..#..#..###..#",
+        "#....#..XXXX..#....#",
+        "#.......XXXX.......#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(250);
+    levelText.setText("11-1");
+}
+
+function W11L2() {
+    let map = [
+        "####################",
+        "#........XX........#",
+        "#..####..XX..####..#",
+        "#..#............#..#",
+        "#..#...######...#..#",
+        "#..X...#....#...X..#",
+        "#..X...#....#...X..#",
+        "#P.X...X.Q..X...X..D",
+        "#..X...#....#...X..#",
+        "#..X...#....#...X..#",
+        "#..#...######...#..#",
+        "#..#............#..#",
+        "#..####..XX..####..#",
+        "#........XX........#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(220);
+    addTrackObstacle("C", [{ c: 2, r: 1 }, { c: 17, r: 1 }], 3.2);
+    addTrackObstacle("C", [{ c: 17, r: 13 }, { c: 2, r: 13 }], 3.2);
+    addTrackObstacle("X", [{ c: 5, r: 3 }, { c: 5, r: 11 }], 2.8);
+    addTrackObstacle("X", [{ c: 14, r: 11 }, { c: 14, r: 3 }], 2.8);
+    levelText.setText("11-2");
+}
+
+function W11L3() {
+    let map = [
+        "####################",
+        "#F....#..XX..#....K#",
+        "#U....#..XX..#.....#",
+        "###X###..XX..###X###",
+        "#.....X..##..X.....#",
+        "#..####..##..####..#",
+        "#..#F.........X#X..#",
+        "#P.#....####..X#X.LD",
+        "#..#F.........X#X..#",
+        "#..####..##..####..#",
+        "#.....X..##..X.....#",
+        "###X###..XX..###X###",
+        "#.....#..XX..#....H#",
+        "#F....#..XX..#....F#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(200);
+    addTrackObstacle("C", [{ c: 7, r: 2 }, { c: 7, r: 12 }], 3.0);
+    addTrackObstacle("C", [{ c: 12, r: 12 }, { c: 12, r: 2 }], 3.0);
+    levelText.setText("11-3");
+}
+
+function W11L4() {
+    let map = [
+        "####################",
+        "#R.................#",
+        "#####..........##..#",
+        "#..#............#..#",
+        "#..#....####....####",
+        "#..X......X.....X..#",
+        "#.........X.....#..#",
+        "#P.......XX.....#..D",
+        "#........X......#..#",
+        "#..X.....X......X..#",
+        "#..#....####....#XX#",
+        "#..#............#..#",
+        "#####..........##..#",
+        "#V.................#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(180);
+    addLaser(5, 1, "D", 1800, 720, 0);
+    addLaser(9, 1, "D", 1800, 720, 600);
+    addLaser(14, 1, "D", 1800, 720, 1200);
+    addLaser(7, 13, "U", 1800, 720, 300);
+    addLaser(12, 13, "U", 1800, 720, 900);
+    addLaser(1, 5, "R", 2200, 800, 400);
+    addLaser(18, 9, "L", 2200, 800, 1500);
+    addLaser(10, 13, "U", 1800, 810, 0);
+    addCannon(10, 1, "D", 1500, 4.0, 0);
+    levelText.setText("11-4");
+}
+
+function W11L5() {
+    let map = [
+        "####################",
+        "#..............X...#",
+        "#.###.........##...#",
+        "#.#.X...#..#...X...#",
+        "#.#....##..##..X...#",
+        "#.#.....####...XXXX#",
+        "#.####..X..X...X...#",
+        "#P...#..X.UX.C.X...D",
+        "#.####..X..X...X...#",
+        "#.#.....####...XXXX#",
+        "#.#....##..##..X...#",
+        "#.#.X...#..#...X...#",
+        "#.###.........##...#",
+        "#..............X...#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(160);
+    addCannon(6, 1, "D", 1300, 4.6, 0);
+    addCannon(13, 1, "D", 1300, 4.6, 650);
+    addCannon(6, 13, "U", 1300, 4.6, 650);
+    addCannon(13, 13, "U", 1300, 4.6, 0);
+    addCannon(18, 4, "L", 1450, 5.0, 250);
+    addCannon(18, 10, "L", 1450, 5.0, 950);
+    levelText.setText("11-5");
+}
+
+function W11L6() {
+    let map = [
+        "####################",
+        "#....X........X....#",
+        "#####X#.######X.#.##",
+        "#.......X..X....#..#",
+        "#..###..X..X..###..#",
+        "#..X.X........X.X..#",
+        "#.#X.X..####..X.X..#",
+        "#P#.....#R.X....#..D",
+        "#.#X.X..####..X.X..#",
+        "#..X.X........X.X..#",
+        "#..###..X..X..###..#",
+        "#..#....X..X....#..#",
+        "#..#.XX.#####XX.#..#",
+        "#..#.X.......SX.#..#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    setDarkness(100);
+    addTrackObstacle("C", [{ c: 17, r: 12 }, { c: 17, r: 2 }], 3.0);
+    addTrackObstacle("X", [{ c: 3, r: 7 }, { c: 4, r: 7 }, { c: 5, r: 7 }, { c: 6, r: 7 }, { c: 7, r: 7 }, { c: 8, r: 7 }, { c: 9, r: 7 }, { c: 10, r: 7 }, { c: 11, r: 7 }, { c: 12, r: 7 }, { c: 13, r: 7 }, { c: 14, r: 7 }, { c: 15, r: 7 }, { c: 16, r: 7 }], 3.0);
+    levelText.setText("11-6");
+}
+
+function W11L7() {
+    let map = [
+        "####################",
+        "#....X...##...X...H#",
+        "#....#...##...#....#",
+        "#....#...XX...#....#",
+        "#....X.#.XX........#",
+        "###..X.####.########",
+        "#....X...##.#......#",
+        "#P...X...XX.#......D",
+        "#....X...##.#......#",
+        "###..X.####.##X#####",
+        "#....X.#.XX........#",
+        "#....#...XX...#....#",
+        "#....#...##...#....#",
+        "#....X...##...X...S#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(120);
+    addHazardWall(0.7);
+    addTrackObstacle("C", [{ c: 6, r: 1 }, { c: 6, r: 13 }], 3.2);
+    addTrackObstacle("C", [{ c: 13, r: 13 }, { c: 13, r: 1 }], 3.2);
+    levelText.setText("11-7");
+}
+
+function W11L8() {
+    let map = [
+        "####################",
+        "#K.X.....#......X.F#",
+        "#..X............X..#",
+        "#..####XXXXX#####..#",
+        "#..#..C......C..#..#",
+        "#..X............X..#",
+        "#..X....#.##....X..#",
+        "#P.X....#H.#....X.LD",
+        "#..X....##.#....X..#",
+        "#..X............X..#",
+        "#..#..C......C..#..#",
+        "#..#####XXXXX####..#",
+        "#..X............X.V#",
+        "#F.X......#.....X.F#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(120);
+    addTrackObstacle("X", [{ c: 2, r: 2 }, { c: 17, r: 2 }, { c: 17, r: 12 }, { c: 2, r: 12 }], 3.8);
+    addLaser(9, 1, "D", 1500, 600, 0);
+    addLaser(10, 13, "U", 1500, 600, 750);
+    addCannon(1, 5, "R", 1300, 4.8, 0);
+    addCannon(18, 9, "L", 1300, 4.8, 650);
+    levelText.setText("11-8");
+}
+
+function W11L9() {
+    let map = [
+        "XXXXXXXXXXXXXXXXXXXX",
+        "X..F..#......#..K..X",
+        "X.....#..CC..#.....X",
+        "X####.X......X.####X",
+        "X..................X",
+        "X......######......X",
+        "X......X....X......X",
+        "XP.....X.H..X.....LD",
+        "X......X....X......X",
+        "X......######......X",
+        "X..................X",
+        "X####.X......X.####X",
+        "X....Q#..CC..#....UX",
+        "X..F..#......#..F..X",
+        "XXXXXXXXXXXXXXXXXXXX",
+    ];
+    loadMap(map);
+    setDarkness(160);
+    addHazardWall(0.42);
+    addTrackObstacle("C", [{ c: 4, r: 2 }, { c: 4, r: 12 }], 3.5);
+    addTrackObstacle("C", [{ c: 15, r: 12 }, { c: 15, r: 2 }], 3.5);
+    addTrackObstacle("X", [{ c: 6, r: 4 }, { c: 13, r: 4 }], 3.4);
+    addTrackObstacle("X", [{ c: 13, r: 10 }, { c: 6, r: 10 }], 3.4);
+    addLaser(7, 1, "D", 1550, 600, 0);
+    addLaser(12, 13, "U", 1550, 600, 775);
+    addCannon(1, 4, "R", 1200, 5.2, 0);
+    addCannon(18, 10, "L", 1200, 5.2, 600);
+    levelText.setText("11-F");
+}
+
+function W12L1() {
+    let map = [
+        "####################",
+        "#...1....4.........#",
+        "#...#....4.........#",
+        "#####XXXX####...2..#",
+        "#...X....5..#......#",
+        "#...X....5..#......#",
+        "#...X.#######XX##66#",
+        "#P..X.#.....#..#...D",
+        "#...X.#....3#..#...#",
+        "#...X.#XX####..#...#",
+        "#...X.#..6..#..#...#",
+        "#####.#..6..#..#...#",
+        "#...#.#..5.....#...#",
+        "#.....#..5.....#...#",
+        "####################",
+    ];
+    loadMap(map);
+    levelText.setText("12-1");
+}
+
+function W12L2() {
+    let map = [
+        "####################",
+        "#...1....#.........#",
+        "#........#C...C...S#",
+        "####X#####.........#",
+        "#.......C#..##5#####",
+        "#..X##X..#..#..#...#",
+        "#..X..X..#..#..#X..#",
+        "#P.X.HX..X..#..#X..D",
+        "#..X..X..#..#..#X..#",
+        "#..X##X..#.C#..#...#",
+        "#.......C#####5#6###",
+        "####45####.........#",
+        "#........#3........#",
+        "#...2....#.........#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("C", [{ c: 2, r: 1 }, { c: 2, r: 13 }], 2.8);
+    addTrackObstacle("C", [{ c: 17, r: 13 }, { c: 17, r: 1 }], 2.8);
+    levelText.setText("12-2");
+}
+
+function W12L3() {
+    let map = [
+        "####################",
+        "#..1.....#.....X.2.#",
+        "#......#####...X...#",
+        "#XX##..#.4.#..##...#",
+        "#..#.....4.....#...#",
+        "#..#.....#.....#####",
+        "#..X.....#.....5...#",
+        "#P.X....C#C....5...D",
+        "#..X.....#.....5...#",
+        "#..#.....#.....#####",
+        "#..#.....5.....#...#",
+        "#XX##..#.5.#..##...#",
+        "#......#####...X...#",
+        "#..3.....#.....X.1.#",
+        "####################",
+    ];
+    loadMap(map);
+    addLaser(6, 1, "D", 1700, 680, 0);
+    addLaser(6, 13, "U", 1700, 680, 850);
+    addLaser(12, 13, "U", 1700, 765, 0);
+    addLaser(12, 1, "D", 1700, 765, 1000);
+    levelText.setText("12-3");
+}
+
+function W12L4() {
+    let map = [
+        "####################",
+        "#1.......#........U#",
+        "#........#X#......2#",
+        "####XX####.#########",
+        "#........#.#.......#",
+        "#..C..C..#.#...C...#",
+        "#........6.4.......#",
+        "#P..XX...6.4...X...D",
+        "#........6.4.......#",
+        "#..C..C..#.#...C...#",
+        "#........#.#.......#",
+        "####46####.#########",
+        "#........#X#......1#",
+        "#3.......#.........#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("X", [{ c: 10, r: 1 }, { c: 10, r: 2 }, { c: 10, r: 3 }, { c: 10, r: 4 }, { c: 10, r: 5 }, { c: 10, r: 6 }, { c: 10, r: 7 }, { c: 10, r: 8 }, { c: 10, r: 9 }, { c: 10, r: 10 }, { c: 10, r: 11 }, { c: 10, r: 12 }, { c: 10, r: 13 }], 1.0);
+    addCannon(8, 2, "L", 1500, 4.0, 0);
+    addCannon(8, 12, "L", 1500, 4.0, 0);
+    addCannon(12, 12, "R", 1500, 4.0, 0);
+    addCannon(12, 2, "R", 1500, 4.0, 0);
+    levelText.setText("12-4");
+}
+
+function W12L5() {
+    let map = [
+        "####################",
+        "#2...4...#...5..X2.#",
+        "#....4...#...5..X..#",
+        "#....#.......4..X..#",
+        "#...T#...C...4..X..#",
+        "#44###..###..#######",
+        "#.......#H#..6..X..#",
+        "#P...1C.5.5..6..X..D",
+        "#.......###..6..X..#",
+        "#44###...C...#######",
+        "#....#.......6..X..#",
+        "#....#...#...6..X..#",
+        "#....5...#...5..X3.#",
+        "#2...5...#...5..X..#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addTrackObstacle("X", [{ c: 7, r: 2 }, { c: 7, r: 12 }], 3.2);
+    addTrackObstacle("X", [{ c: 12, r: 12 }, { c: 12, r: 2 }], 3.2);
+    levelText.setText("12-5");
+}
+
+function W12L6() {
+    let map = [
+        "####################",
+        "#K..6....#....5..F3#",
+        "#...6....#....5....#",
+        "####6#####...X######",
+        "#........#XXXX.....#",
+        "#.C....C.#...X.2...#",
+        "#........6...X.....#",
+        "#P..XX.1.4...X.3..LD",
+        "#........6...X.....#",
+        "#.C....C.#...X.1...#",
+        "#........#XXXX.....#",
+        "####4#####...X#####4",
+        "#...4....#....4....#",
+        "#F..4....#....4...H#",
+        "####################",
+    ];
+    loadMap(map);
+    addLaser(9, 1, "D", 1600, 640, 0);
+    addLaser(10, 13, "U", 1600, 640, 800);
+    addLaser(18, 12, "L", 2500, 1125, 0);
+    addLaser(18, 2, "L", 2500, 1125, 0);
+    addCannon(18, 5, "L", 1350, 4.8, 0);
+    addCannon(18, 9, "L", 1350, 4.8, 675);
+    levelText.setText("12-6");
+}
+
+function W12L7() {
+    let map = [
+        "####################",
+        "#1...4...#...5...1.#",
+        "#....4...#...5.....#",
+        "#..C.#...#...4.C...#",
+        "#....#...X...4.....#",
+        "###..#XXXXXXX#######",
+        "#....4...#...5..X..#",
+        "#P...4...S...5..X..D",
+        "#....4...#...5..X..#",
+        "###..#XXXXXXX#######",
+        "#....#...X...5.....#",
+        "#..C.#...#...5.C...#",
+        "#....6...#...6.....#",
+        "#3...6...#...6...2.#",
+        "####################",
+    ];
+    loadMap(map);
+    addHazardWall(0.58);
+    addTrackObstacle("C", [{ c: 7, r: 1 }, { c: 7, r: 13 }], 3.0);
+    addTrackObstacle("C", [{ c: 12, r: 13 }, { c: 12, r: 1 }], 3.0);
+    levelText.setText("12-7");
+}
+
+function W12L8() {
+    let map = [
+        "####################",
+        "#F.......#.....2#..#",
+        "#........X......#..#",
+        "#..######X#######..#",
+        "#..#1.C.....CKX.#..#",
+        "#..#..........X.#..#",
+        "#..5....####..X.6..#",
+        "#P.5....#V.4..X.6.LD",
+        "#..5....####..X.6..#",
+        "#..#..........X.#..#",
+        "#..#3.C.....CKX.#..#",
+        "#..######X#######..#",
+        "#........X......#..#",
+        "#F.......#.....1#..#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(170);
+    addTrackObstacle("X", [{ c: 2, r: 2 }, { c: 17, r: 2 }, { c: 17, r: 12 }, { c: 2, r: 12 }], 2.0);
+    addLaser(9, 13, "U", 1500, 600, 750);
+    addLaser(9, 1, "D", 2500, 1125, 0);
+    addCannon(15, 4, "L", 1500, 4.0, 0);
+    addCannon(15, 10, "L", 1500, 4.0, 0);
+    levelText.setText("12-8");
+}
+
+function W12L9() {
+    let map = [
+        "XXXXXXXXXXXXXXXXXXXX",
+        "X1..F#...4...#.....X",
+        "X....#.3.4.K.#.....X",
+        "X..5##...#...##4...X",
+        "X..5...........4...X",
+        "X..5...#####...4...X",
+        "X..5...X.Q.X...4...X",
+        "XP.5...6.R.6...4..LD",
+        "X..5...X...X...4...X",
+        "X..5...#####...4...X",
+        "X..5...........4...X",
+        "X..5##...#...##4...X",
+        "X....#.F.6.1.#.....X",
+        "X2..F#...6...#F....X",
+        "XXXXXXXXXXXXXXXXXXXX",
+    ];
+    loadMap(map);
+    addHazardWall(0.45);
+    addTrackObstacle("C", [{ c: 4, r: 2 }, { c: 4, r: 12 }], 3.4);
+    addTrackObstacle("C", [{ c: 15, r: 12 }, { c: 15, r: 2 }], 3.4);
+    addLaser(12, 13, "U", 1500, 600, 750);
+    addLaser(6, 1, "D", 2500, 1125, 0);
+    addCannon(1, 4, "R", 1250, 5.0, 0);
+    addCannon(18, 10, "L", 1250, 5.0, 625);
+    levelText.setText("12-F");
+}
+
+function W13L1() {
+    let map = [
+        "####################",
+        "#.......#....#.....#",
+        "#.......#.#..#######",
+        "#...M...#.#..M.....#",
+        "#.......#.####.....#",
+        "#.......#....#.....#",
+        "#####.#####..#.....#",
+        "#P......M....#.....D",
+        "###########..#.#####",
+        "#.......#....#.#...#",
+        "#.......#.####.#...#",
+        "#.......#.#..M.#...#",
+        "#.......#.#..###...#",
+        "#T...........#.....#",
+        "####################",
+    ];
+    loadMap(map);
+    levelText.setText("13-1");
+}
+
+function W13L2() {
+    let map = [
+        "####################",
+        "#..#............#..#",
+        "#..#............#..#",
+        "#..#............#..#",
+        "#..#............#..#",
+        "#..####......####..#",
+        "#.....M....M.M.....#",
+        "#P....M..MM..M.....D",
+        "#.....M.M....M.....#",
+        "#..####......####..#",
+        "#..#............#..#",
+        "#..#............#..#",
+        "#..#............#..#",
+        "#..#............#..#",
+        "####################",
+    ];
+    loadMap(map);
+    addCannon(5, 1, "D", 1200, 4.5, 0);
+    addCannon(9, 1, "D", 1200, 4.5, 400);
+    addCannon(14, 1, "D", 1200, 4.5, 800);
+    addCannon(7, 13, "U", 1200, 4.5, 200);
+    addCannon(12, 13, "U", 1200, 4.5, 600);
+    levelText.setText("13-2");
+}
+
+function W13L3() {
+    let map = [
+        "####################",
+        "#K......#....X.....#",
+        "#.......#....X.....#",
+        "#####M###....X.M...#",
+        "#.......#....X.....#",
+        "#..M.M..#....X.....#",
+        "#.......#...###....#",
+        "#P..M...M...M.M...LD",
+        "#.......#...###....#",
+        "#..M.M..#....X.....#",
+        "#.......#....X.....#",
+        "#####M###..M.X.....#",
+        "#F......#....X.....#",
+        "#H......#....X.....#",
+        "####################",
+    ];
+    loadMap(map);
+    addLaser(11, 1, "D", 1800, 750, 0);
+    addLaser(15, 13, "U", 1800, 750, 900);
+    levelText.setText("13-3");
+}
+
+function W13L4() {
+    let map = [
+        "####################",
+        "#........##.......S#",
+        "#....C...##...C....#",
+        "#........##........#",
+        "#........##........#",
+        "#........##........#",
+        "#M###..######..#####",
+        "#P...MM..MM..MM....D",
+        "#####..######..#####",
+        "#........##........#",
+        "#........##........#",
+        "#........##........#",
+        "#....C...##...C....#",
+        "#.........M........#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("C", [{ c: 3, r: 2 }, { c: 3, r: 12 }], 2.8);
+    addTrackObstacle("X", [{ c: 16, r: 12 }, { c: 16, r: 2 }], 2.8);
+    addTrackObstacle("C", [{ c: 6, r: 5 }, { c: 13, r: 5 }], 3.0);
+    addTrackObstacle("C", [{ c: 13, r: 9 }, { c: 6, r: 9 }], 3.0);
+    levelText.setText("13-4");
+}
+
+function W13L5() {
+    let map = [
+        "####################",
+        "#...1....4.........#",
+        "#........4....M....#",
+        "#####M####.........#",
+        "#........#..####M###",
+        "#...M....#..#....#.#",
+        "#........5..#....#.#",
+        "#P.......5..#....#6D",
+        "#........5..#....#.#",
+        "#...M....#..#.2..#.#",
+        "#####5####..####M#X#",
+        "#........6.........#",
+        "#....3...6....M....#",
+        "#........6.........#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("C", [{ c: 12, r: 2 }, { c: 12, r: 12 }], 2.6);
+    addTrackObstacle("C", [{ c: 15, r: 7 }, { c: 14, r: 7 }, { c: 13, r: 7 }, { c: 12, r: 7 }, { c: 11, r: 7 }, { c: 10, r: 7 }, { c: 9, r: 7 }, { c: 8, r: 7 }, { c: 7, r: 7 }, { c: 6, r: 7 }, { c: 5, r: 7 }, { c: 4, r: 7 }], 2.0);
+    addTrackObstacle("C", [{ c: 6, r: 4 }, { c: 6, r: 5 }, { c: 6, r: 6 }, { c: 6, r: 7 }, { c: 6, r: 8 }, { c: 6, r: 9 }], 2.0);
+    addLaser(16, 1, "D", 1700, 700, 0);
+    addCannon(8, 11, "L", 1500, 4.0, 0);
+    addCannon(8, 13, "L", 1500, 4.0, 1000);
+    levelText.setText("13-5");
+}
+
+function W13L6() {
+    let map = [
+        "####################",
+        "#........XX........#",
+        "#..####..XX..####..#",
+        "#..#..M...X..M..#..#",
+        "#..#......X.....#XX#",
+        "#..X...X#M##X...X..#",
+        "#..X...X#..#X...XM.#",
+        "#P.M...X#R.#X...M..D",
+        "#..X...X#..#X...XM.#",
+        "#..X...X##M#X...X..#",
+        "#..#.....X......#XX#",
+        "#..#..M..X...M..#..#",
+        "#..####..XX..####..#",
+        "#.......HXX........#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addTrackObstacle("C", [{ c: 2, r: 1 }, { c: 17, r: 1 }], 3.2);
+    addTrackObstacle("C", [{ c: 17, r: 13 }, { c: 2, r: 13 }], 3.2);
+    addCannon(18, 5, "L", 1400, 4.8, 0);
+    addCannon(18, 9, "L", 1400, 4.8, 700);
+    levelText.setText("13-6");
+}
+
+function W13L7() {
+    let map = [
+        "####################",
+        "#....#....M...#...U#",
+        "#..1.M..Q.M...M....#",
+        "#....#....M...#....#",
+        "#....#...XX...#....#",
+        "###M###..XX..###5###",
+        "#.....#..XX..#.....#",
+        "#P..M.#..XX..#3M..6D",
+        "#.....#..XX..#.....#",
+        "###M###..XX..###5###",
+        "#....#...XX...#....#",
+        "#....#....M...#....#",
+        "#..2.M....M...M....#",
+        "#....#....M...#....#",
+        "####################",
+    ];
+    loadMap(map);
+    addHazardWall(0.55);
+    addTrackObstacle("X", [{ c: 7, r: 2 }, { c: 7, r: 12 }], 2.5);
+    addTrackObstacle("X", [{ c: 12, r: 12 }, { c: 12, r: 2 }], 2.5);
+    addCannon(15, 1, "D", 1500, 4.0, 0);
+    addCannon(15, 13, "U", 1500, 4.0, 0);
+    addCannon(4, 13, "U", 1500, 4.0, 0);
+    addCannon(4, 1, "D", 1500, 4.0, 0);
+    levelText.setText("13-7");
+}
+
+function W13L8() {
+    let map = [
+        "####################",
+        "#K..M....#......M.F#",
+        "#........#......M..#",
+        "####.#####..#####MM#",
+        "#........#......#..#",
+        "#...M....#.M#...#..#",
+        "#........#..M...#.M#",
+        "#P.......#..#.MU#MLD",
+        "#........#..M...#.M#",
+        "#...M....#.M#...#..#",
+        "#........#......#..#",
+        "####.#####.M#####MM#",
+        "#V..............M..#",
+        "#F..M...........M..#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(200);
+    addTrackObstacle("C", [{ c: 6, r: 2 }, { c: 6, r: 12 }], 3.0);
+    addLaser(8, 4, "L", 3000, 1350, 0);
+    addLaser(8, 10, "L", 3000, 1350, 0);
+    addCannon(14, 4, "L", 1350, 4.5, 0);
+    addCannon(14, 10, "L", 1350, 4.5, 675);
+    levelText.setText("13-8");
+}
+
+function W13L9() {
+    let map = [
+        "XXXXXXXXXXXXXXXXXXXX",
+        "X1..F#...#....#.F..X",
+        "X....#...#....#....X",
+        "X..###...#....###..X",
+        "X....M...M.........X",
+        "X....#M#####MM#.MM.X",
+        "X....#.5.Q.5..#...MX",
+        "XP.....5...5..M..MLD",
+        "X....#.5.H.5..#...MX",
+        "X....#M#####MM#.MM.X",
+        "X....M...M.........X",
+        "X..###...#....###..X",
+        "X....#...#....#....X",
+        "X2..F#...#....#.K..X",
+        "XXXXXXXXXXXXXXXXXXXX",
+    ];
+    loadMap(map);
+    setDarkness(240);
+    addHazardWall(0.32);
+    addTrackObstacle("C", [{ c: 4, r: 2 }, { c: 4, r: 12 }], 3.2);
+    addTrackObstacle("C", [{ c: 15, r: 12 }, { c: 15, r: 2 }], 3.2);
+    addLaser(7, 1, "D", 1600, 640, 0);
+    addLaser(11, 13, "U", 3000, 1350, 0);
+    addCannon(1, 4, "R", 1300, 5.0, 0);
+    addCannon(18, 10, "L", 1300, 5.0, 650);
+    levelText.setText("13-F");
+}
+
+function W14L1() {
+    let map = [
+        "####################",
+        "#A...#...##...#...E#",
+        "#....#...##...#....#",
+        "#...V#...##...X....#",
+        "######...##...######",
+        "#........##........#",
+        "#........##........#",
+        "#P...E...##...G...LD",
+        "#........##........#",
+        "#........##........#",
+        "######...##...######",
+        "#K...X...##...X....#",
+        "#....#...##...#....#",
+        "#G...#...##...#...A#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("C", [{ c: 6, r: 2 }, { c: 13, r: 2 }], 3.0);
+    addTrackObstacle("C", [{ c: 13, r: 12 }, { c: 6, r: 12 }], 3.0);
+    addLaser(8, 1, "D", 1600, 650, 0);
+    addLaser(11, 13, "U", 1600, 650, 800);
+    levelText.setText("14-1");
+}
+
+function W14L2() {
+    let map = [
+        "####################",
+        "#....#...E....#...F#",
+        "#..K.#........#.##.#",
+        "#....#........#....#",
+        "####X####...###X####",
+        "#........#.#.......#",
+        "#........#G#.......#",
+        "#P...A...###..E...LD",
+        "#........#G#.......#",
+        "#........#.#.......#",
+        "####X####...###X####",
+        "#....#........#....#",
+        "#..F.#........#.##.#",
+        "##...#...A....#...F#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("X", [{ c: 6, r: 5 }, { c: 6, r: 9 }], 2.8);
+    addTrackObstacle("X", [{ c: 13, r: 9 }, { c: 13, r: 5 }], 2.8);
+    addCannon(1, 5, "R", 1300, 4.8, 0);
+    addCannon(18, 9, "L", 1300, 4.8, 650);
+    addCannon(10, 1, "D", 1400, 4.5, 300);
+    levelText.setText("14-2");
+}
+
+function W14L3() {
+    let map = [
+        "####################",
+        "#1...4...#...5...2.#",
+        "#....4...#...5.....#",
+        "####X#...#...#X#####",
+        "#E.......#........A#",
+        "#........#.........#",
+        "#..####..#..###....#",
+        "#P.#KG#XX#XX#E#...LD",
+        "#..####..#..###....#",
+        "#........#.........#",
+        "#A.......#........G#",
+        "###66#...#...#X#####",
+        "#....5...#...4.....#",
+        "#3...5...#...4...HH#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("C", [{ c: 6, r: 1 }, { c: 6, r: 13 }], 3.4);
+    addTrackObstacle("C", [{ c: 13, r: 13 }, { c: 13, r: 1 }], 3.4);
+    addLaser(2, 1, "D", 1500, 600, 0);
+    addLaser(17, 13, "U", 1500, 600, 750);
+    levelText.setText("14-3");
+}
+
+function W14L4() {
+    let map = [
+        "####################",
+        "#A......XXXX......E#",
+        "#..###..XXXX..###..#",
+        "#..#............#..#",
+        "#..X..######....X..#",
+        "#..X..#.#..X....X..#",
+        "#..####.#..X..######",
+        "#P.#G...#.TX...A#..D",
+        "######..#..X..###..#",
+        "#..X....#..X....X..#",
+        "#..X....####....X..#",
+        "#..#.......#....#..#",
+        "#..###..XXX#..###..#",
+        "#E...#..XXX#..#...G#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addTrackObstacle("C", [{ c: 2, r: 1 }, { c: 17, r: 1 }], 3.8);
+    addTrackObstacle("C", [{ c: 17, r: 13 }, { c: 2, r: 13 }], 3.8);
+    addLaser(7, 5, "D", 2000, 900, 0);
+    addCannon(1, 5, "R", 1200, 5.2, 0);
+    addCannon(18, 9, "L", 1200, 5.2, 600);
+    levelText.setText("14-4");
+}
+
+function W14L5() {
+    let map = [
+        "####################",
+        "#....#...F....#...K#",
+        "#....#........#....#",
+        "#..###.##.###.###..#",
+        "#..X..........#.X..#",
+        "#..X...##.###.#.X..#",
+        "#..#...#....#.#.####",
+        "#P.A..E#R..U#.#G#.LD",
+        "#..#...#....#.###..#",
+        "#..X...###.##...X..#",
+        "#..X............X..#",
+        "######.###.##.###..#",
+        "#...E#........#....#",
+        "#G...#...F....#...A#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(160);
+    addTrackObstacle("X", [{ c: 4, r: 4 }, { c: 15, r: 4 }], 3.2);
+    addTrackObstacle("X", [{ c: 15, r: 10 }, { c: 4, r: 10 }], 3.2);
+    addLaser(9, 1, "D", 1400, 550, 0);
+    addLaser(10, 13, "U", 1400, 550, 700);
+    levelText.setText("14-5");
+}
+
+function W14L6() {
+    let map = [
+        "####################",
+        "#.G..#...##...#...E#",
+        "#....X...##...X....#",
+        "####.#...##...#..###",
+        "#........##........#",
+        "#XXXXXXXX##XXXXXXXX#",
+        "#........##........#",
+        "#P...A..E##...G...LD",
+        "#........##........#",
+        "#XXXXXXXX##XXXXXXXX#",
+        "#........##........#",
+        "####.#...##...#..###",
+        "#....X...##...X....#",
+        "#K...#...##...#...A#",
+        "####################",
+    ];
+    loadMap(map);
+    addHazardWall(0.52);
+    addTrackObstacle("C", [{ c: 6, r: 1 }, { c: 6, r: 13 }], 3.5);
+    addTrackObstacle("C", [{ c: 13, r: 13 }, { c: 13, r: 1 }], 3.5);
+    addLaser(16, 1, "D", 1300, 500, 0);
+    addCannon(18, 4, "L", 1150, 5.5, 0);
+    addCannon(18, 10, "L", 1150, 5.5, 575);
+    levelText.setText("14-6");
+}
+
+function W14L7() {
+    let map = [
+        "####################",
+        "#1...#...E........2#",
+        "#....#.............#",
+        "####X###X..X###5####",
+        "#.......X##X.......#",
+        "#.......X##X...C...#",
+        "#.......X##X.......#",
+        "#P...A..X##X..G...6D",
+        "#.......X##X.......#",
+        "#.......X##X...C...#",
+        "#.......X##X.......#",
+        "####6###X..X########",
+        "#3...#........#..SE#",
+        "#G...#...A....4...3#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("X", [{ c: 2, r: 4 }, { c: 7, r: 4 }, { c: 7, r: 10 }, { c: 2, r: 10 }], 3.4);
+    addTrackObstacle("X", [{ c: 17, r: 10 }, { c: 12, r: 10 }, { c: 12, r: 4 }, { c: 17, r: 4 }], 3.4);
+    addLaser(8, 1, "D", 1500, 600, 0);
+    addLaser(11, 13, "U", 1500, 600, 750);
+    addCannon(1, 6, "R", 1350, 5.0, 0);
+    addCannon(18, 8, "L", 1350, 5.0, 675);
+    levelText.setText("14-7");
+}
+
+function W14L8() {
+    let map = [
+        "####################",
+        "#K..X....#.....F..E#",
+        "#...X....#.........#",
+        "###X###..#..###X####",
+        "#........X.........#",
+        "#..###.......###...#",
+        "#..#V#..###..#Q#...#",
+        "#P.A.X..#G#..X.G..LD",
+        "#..###..###..###...#",
+        "#..................#",
+        "#..###.......###...#",
+        "###X###..#..###X####",
+        "#E..X....#.........#",
+        "#F..X....#........A#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    setDarkness(220);
+    addTrackObstacle("C", [{ c: 5, r: 1 }, { c: 5, r: 13 }], 4.0);
+    addTrackObstacle("C", [{ c: 14, r: 13 }, { c: 14, r: 1 }], 4.0);
+    addLaser(10, 13, "U", 1400, 560, 700);
+    addLaser(8, 1, "D", 2000, 900, 0);
+    addCannon(1, 4, "R", 1250, 5.4, 0);
+    addCannon(18, 10, "L", 1250, 5.4, 625);
+    levelText.setText("14-8");
+}
+
+function W14L9() {
+    let map = [
+        "XXXXXXXXXXXXXXXXXXXX",
+        "X....#...4....#....X",
+        "X....#...4....#E...X",
+        "X..###...5....###..X",
+        "X..XXX...5....XXX..X",
+        "X....M..###...M....X",
+        "X....M..#Q#...M...MX",
+        "XP...M..#H#3..M..M6D",
+        "X....M..#E#...M...MX",
+        "X....M..###...M....X",
+        "X..XXX...4....XXX..X",
+        "X..###...4....###..X",
+        "X....#...5....#....X",
+        "X...1#...5....#....X",
+        "XXXXXXXXXXXXXXXXXXXX",
+    ];
+    loadMap(map);
+    addHazardWall(0.34);
+    addTrackObstacle("C", [{ c: 15, r: 12 }, { c: 15, r: 2 }], 3.8);
+    addTrackObstacle("X", [{ c: 6, r: 4 }, { c: 13, r: 4 }], 3.5);
+    addTrackObstacle("X", [{ c: 13, r: 10 }, { c: 6, r: 10 }], 3.5);
+    addTrackObstacle("C", [{ c: 4, r: 12 }, { c: 4, r: 11 }, { c: 4, r: 10 }, { c: 4, r: 9 }, { c: 4, r: 8 }, { c: 4, r: 7 }, { c: 4, r: 6 }, { c: 4, r: 5 }, { c: 4, r: 4 }, { c: 4, r: 3 }, { c: 4, r: 2 }], 2.0);
+    addLaser(7, 1, "D", 1450, 560, 0);
+    addLaser(12, 13, "U", 1450, 560, 725);
+    addCannon(1, 4, "R", 1200, 5.5, 0);
+    addCannon(18, 10, "L", 1200, 5.5, 600);
+    levelText.setText("14-F");
 }
 
 main();
