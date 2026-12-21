@@ -554,7 +554,7 @@ const WORLD_BEATS = {
     15: { mode: "float", rate: 44100, gain: 1.0, code: "i=0,sp=7200,T=t/sp,p=1.4,R=()=>random()-.5,t||(f=[],F=(n,T,s)=>(f[I=i++]??=0,f[J=i++]??=0,f[J]+=f[I]+=(n*T-f[I])*s-f[J]*T,f[J]),H=(n,T,s)=>n-F(n,T,s),N=(n,T,s)=>2**(parseInt(T[n],36)/12+s+.5)*1.4*!isNaN(parseInt(T[n],36)),P=(T,s,I,t=256)=>(f[j=i++]??=0,f[k=i++]??=0,n=N(T,s,I),f[k]+=f[j]+=((n||0)-f[j])/t,n?f[k]:0)),Y=sp*4,D=(n,T=48,s=32,I=.8,a=8,P=.97)=>{f[K=i++]??=Array(Y).fill(0);let r=0;for(let i=0;i<s;++i)r-=f[K][(t+sin(1e8*F(R(),1e-9,1e-5))*Y/T+2*Y)%Y|0]*I+n,f[K][t%Y]=f[K][t%Y]*P+n/s*a;return-r/s},s=T>>7?min(T/4%1*2,1):1,S=1-s,Z=T>>7?min((1+T/4)%2*2,1):1,c1=P(7&T>>3,\"DD99BBGB\",-8),r=P(7&T>>3,\"GGDDFFGF\",-8),h=P(7&T>>3,\"KKLLIIKI\",-8),q=max(abs(1-T/64%2)**12,0),m2=P((T/2&1)+(T/4&14),\"I8I8D3D3H1H1I3H1\",-9-1/6+(T/64&1)),C=n=>tanh(sin(n*PI/2)*(1-cos(T*PI)/2)*(T/4%1)-(n%2-1)*(T/4%1)-20*F(R(),.001,1)),l=P(31&T,\"1 4 B RN I G F8BF G 8 B6 8 4 643\",-8),b=c1/4,M=n=>(H(D(((t/16+512*abs(q)+t%256*(2*t%sp)/2**18)%2-1)*q**.5+tanh(tan(sin(l*PI-n*t/3e5)*PI+PI/3)*sin(l*PI)*2+4*(l%1-.5))*(1-T/2%1/3)**2*n*2+tanh(tan(m2*PI)*(T/4%1/4)-2*abs(2*m2%2-1))*(u=max(1-T%(2-(T>>3&1)),.25),(u*min(4*(1-u),1))**.7)*5*-n+tanh(6*sin((r%2-1)*PI*4/3)+40*F(R(),1e-4,1))*sin(r*PI+PI/4)*-n*(2+sin(t/4e5-n)/2)/3+1.5*sin((2*b%2-1)*PI*4/3)*s*(1-T%1/2)*(1&T)+tanh(sin(b*PI/2)*(1+S**2*4)-sin((b%2-1)*PI*3/2)*max(0,1-2*T%16%(T/2%4>3?4>>(T>>3&1):3)/3)*3)+(2*C(r)+C(c1)+C(r)+C(h)+C(2*c1)/2)/1.5)/4,.004,.9)*s**2*1.5+sin(400/(1+s**.3*8))*S**2*2+tanh(sin(b*PI/2)*max(1-T/2%2,1/8)*16)*s*1.1+H(R(),.9,.7)*(T>>7&&1-T%1)**[12,8,1,8][3&T]*5+s**2*H(R(),.5,1)*abs(1-T/64%2)**6*4)/3+tanh(2*sin(400/(1+Z**.3*2))+F(R(),.4,1)*Z**2*170)*(1-Z)**1.5/3*!(3&T),[-1,1].map(M)" },
     16: { mode: "float", rate: 48000, gain: 1.0, code: "t||(wsin=(phase)=>(-cos(phase/128*PI)+1)*128-.5,fx=[],dMax=1e6,lpf=lowPassFilter=(a,c)=>(lp_fxii=fxi++,fx[lp_fxii]??=0,fx[lp_fxii]+=(a-fx[lp_fxii])*c),hpf=highPassFilter=(a,c)=>a-lpf(a,c),bpf=bandPassFilter=(a,hc,lc)=>hpf(lpf(a,lc),hc),dly=multiTabDelay=(audio,heads,dw,fbfn=x=>x)=>{dly_fxii=fxi++;fx[dly_fxii]??=Array(dMax).fill(0);dly_wi\t=dt%dMax;dly_feed=audio;dly_out=0;for(let head of heads){dly_ri=(dMax+dt-round(head.t))%dMax;dly_feed+=fx[dly_fxii][dly_ri]*head.fb;dly_out+=fx[dly_fxii][dly_ri]*head.m;}fx[dly_fxii][dly_wi]=fbfn(dly_feed);return audio*(1-dw)+dly_out*dw;}),fxi=0,dt=t,rvrbHeads=[[{t:5e3+wsin(t/300),m:.4,fb:.15},{t:15e3+wsin(t/310),m:.3,fb:.25},{t:25e3+wsin(t/320),m:.2,fb:.35},{t:35e3+wsin(t/330),m:.1,fb:.25}],[{t:10e3+wsin(t/340),m:.4,fb:.15},{t:20e3+wsin(t/350),m:.3,fb:.25},{t:30e3+wsin(t/360),m:.2,fb:.45},{t:40e3+wsin(t/370),m:.1,fb:.35}]],\n\nQ=(\n\nHz=96/60*16384,\nt/=48e3/Hz,\nn=450/Hz*128*2**(3/12),\nvi=63+sin(t/840)*2,\nDl=8192,\nG=(t<2**22),\nE=(t<5373952),\nMel=(N,P,Ar,V,A,B)=>((exp(tanh(sin(sin((t+63+sin(t/V)*6)*PI/256*n*2**P*2**(N[((t-Ar)>>17)%8]/12)))))/3-.4)||0)*min(1,(t-Ar)/1024*A%32*B)*(1-(1*min(1,(t-Ar)/16384*A%2*B))),(Mel([5,9,10,9,5,9,6,6],0,0,700,1,1)+Mel([8,12,13,13,8,12,10,9],0,Dl,900,1,1.2)+Mel([12,15,17,15,12,15,13,13],0,Dl*2,1100,1,1.4)+Mel([13,17,18,17,13,17,18,[18,18,17,15][(t-Dl*3)>>15&3]],0,Dl*3,1200,1,1.6)+Mel(D=[13,17,18,18,13,17,18,18],-2,0,1200,1,0.5)*2.5)*E+(((exp(3*sin(2*tanh(sin((t+vi)*PI/128*n*2**([8,6,5,3,6,5,3,5,-2,,1,3,5,,3,,8,6,5,13,12,8,6,5,5,,1,,6,5,3,1][(t>>15)%32]/12)))))/4-.4)||0)/12-.3)*min(1,abs(asin(sin(t*PI/32768)))*20)/2**(t%2**15/8e3)*(t>2**20)*G+lpf(((exp(sin(atanh(sin((t+vi)*PI/64*(!(-t>>17&3)+1)*n*2**([C=[5,1,8,5],C,C,[13,12,8,5]][t>>15&3][(t>>13)%4]/12)))))/4-.4)||0)*min(1,abs(asin(sin(t*PI/8192)))*2)/2**(t%2**13/2e3),.11)*(t>2**21)*G)*1.3,\n\n[dly(Q,rvrbHeads[0],.65,x=>tanh(bpf(x,.01,.33)/125)*135),dly(Q,rvrbHeads[1],.65,x=>tanh(bpf(x,.01,.33)/125)*135)]" },
     17: { mode: "float", rate: 36000, gain: 1.0, code: "sr=48e3,\nbpm=170,\ns=(bpm/120/sr),\ntt=t/sr*128*450,\nts=t*s,\n\nt||(\n\tfx=[],\n\tec=[],\n\tbc=[],\n\tdh=[]\n),\n\nfxi=0,\neci=0,\nbci=0,\ndhi=0,\n\nlp=(x,c,r)=>(\n\tf=fx[++fxi]??=[0,0],\n\t(f[0]+=(f[1]+=(x-f[1])*(1-r)-f[0])*c)/(1-r)\n),\n\nhp=(x,c,r)=>x-lp(x,c,r),\n\nbp=(x,h,l,r)=>lp(hp(x,h,r),l,r),\n\nlb=(x,c,v,r)=>x+lp(x,c,r)*v,\n\nhb=(x,c,v,r)=>x+hp(x,c,r)*v,\n\nbb=(x,h,l,v,r)=>x+bp(x,h,l,r)*v,\n\nech=(x,l,s,e=x=>x,d=1,w=1,v=.2)=>(\n\tec[++eci]??=Array(min(l,1e5)).fill(0),\n\tout=x+ec[eci][s|0],\n\tec[eci][t%l]=e(out),\n\t((out-x)*w+x*d)*v\n),\n\nrvrb=(x,c,l,m,e,d=1,w=1,v=.5)=>{o=0;for(i=0;i<c;++i)o+=ech(x,n=l*m**(i/c)|0,(t+(cos(t/48e3/i)**2)*32)%n,e,d,w,v);return o/c},\n\nbtc=(x,c)=>(\n\tB=t,\n\tbc[b=bci++]??=0,\n\tB%(c|0)?bc[b]:bc[b]=x\n),\n\ndth=(x,b)=>(\n\tdh[++dhi]=(x*2**b|0)/2**b\n),\n\ndtn=(x,p,c,f=x=>x,v)=>{o=0;for(i=0;i<c;++i)o+=f(x*p*i);return o/(v?c:1)},\n\nplr=lr=>[1.005,.995][lr],\nslr=lr=>[.1,-.1][lr],\nflr=lr=>[1,-1][lr],\nmlr=lr=>[1.03,.97][lr],\n\nnoi=random()-.5,\nss4=x=>hp((tt*x/256)%1-.5,.01,0),\nss3=x=>(ss4(2**(.3/12)*x)+ss4(x)+ss4(2**(-.3/12)*x))/3,\nss2=x=>(ss3(2**(12/12)*x)+ss3(x)+ss3(2**(-12/12)*x))/3,\nss=(x)=>ss2(x),\nm=2**([0,12,-5,0,12,-7,0,5,-12,0,7,-12,0,-12,0,-12][ts*8&15]/12)*(ts/8<2?1:2**([0,5,-7,7][ts/2&3]/12)),\nb=2**([0,-5,0,-7,0,-12,0,-12][ts*4&7]/12)*(ts/8<2?1:2**([0,5,-7,7][ts/2&3]/12))/2,\nmi=x=>lp(ss(x*m),exp(-ts*8%1*2),.5),\nbi=x=>lp(ss(x*b),exp(-ts*4%1*2),.5),\nk=x=>tanh(sin(100*x*(ts*2%1)**.5)*exp(-ts*2%1*8)*4),\ns=x=>tanh((sin(PI*100*x*(ts*2%1)**.5)+lp(noi,.1,.5)*(ts*2%1)*64)*exp(-ts*2%1*12)*4)*(ts*2&1)/2,\nh=hp(noi,.9,0)*exp(-ts*8%1*4)*'0111'[ts*8&3]*4,\nc=hp(noi,.9,.5)*exp(-ts*4%1*4)*(ts*4&1)*2,\n\nx=lr=>tanh(lp(mi(plr(lr))+bi(plr(lr))*(ts/8>1)+k(plr(lr))*(ts/8>2)+s(plr(lr))*(ts/8>3)+h*(ts/8>4)+c*(ts/8>5)+(mi(plr(lr)*2)+mi(plr(lr)/2))*(ts/8>6)/2,min(1,ts/8),0))*.9,\n\n[0,1].map(lr=>x(lr))" },
-    18: { mode: "float", rate: 32000, gain: 1.0, code: "t||(Z=[],F=[],Bpm=148),X=0,lp=(a,c)=>(Y=X++,Z[Y]??=0,Z[Y]+=(a-Z[Y])*c),hp=(a,c)=>a-lp(a,c),bp=(a,h,l)=>hp(lp(a,l),h),lb=(a,c,e)=>a+lp(a,c)*e,\nR=(x,y,z)=>(\n\tC=c++,\n\tF[C]??=Array(y+1|0).fill(0),\n\tF[C][_=T%y|0]*=z,\n\tF[C][_]+=bp(x,.003,.7)||0),\nc=0,\nT=t,\nt*=Bpm/36e4,\nS=((t>>9)&1)*5,\np=K=>T*11/85*2**((K+S-7)/12),r=(j,x)=>x+1&&((j*1.002**x%1)+(j/1.002**x%1)-1)*.8**x+r(j+1e7*sin(x)**2,x-1)||0,reverb=(I,D,K)=>R(R(R(R(R(I,D,1/(1+K)),D/2,1/(1+K*2)),D/3,1/(1+K*3)),D/4,1/(1+K*4)),D/5,1/(1+K*5)),\nM=reverb(((p(((parseInt(\"f7hatfharefvhaqj\"[t/2&15],36)||-\"0097\"[t/64&3])-4))/16+sin(t*PI)/9)%2-1)*(1-t/2%1),45*48000/Bpm,1.2)/3,\nB=t<256?0:lp((p(-\"5597\"[t/64&3]-4)/16%2-1),.1)*(1-t/8%1)*.5,\ntanh(M+B)" },
+    18: { mode: "float", rate: 30000, gain: 1.2, code: "t||(Z=[],F=[],Bpm=148),X=0,lp=(a,c)=>(Y=X++,Z[Y]??=0,Z[Y]+=(a-Z[Y])*c),hp=(a,c)=>a-lp(a,c),bp=(a,h,l)=>hp(lp(a,l),h),lb=(a,c,e)=>a+lp(a,c)*e,\nR=(x,y,z)=>(\n\tC=c++,\n\tF[C]??=Array(y+1|0).fill(0),\n\tF[C][_=T%y|0]*=z,\n\tF[C][_]+=bp(x,.003,.7)||0),\nc=0,\nT=t,\nt*=Bpm/36e4,\nS=((t>>9)&1)*5,\np=K=>T*11/85*2**((K+S-7)/12),r=(j,x)=>x+1&&((j*1.002**x%1)+(j/1.002**x%1)-1)*.8**x+r(j+1e7*sin(x)**2,x-1)||0,reverb=(I,D,K)=>R(R(R(R(R(I,D,1/(1+K)),D/2,1/(1+K*2)),D/3,1/(1+K*3)),D/4,1/(1+K*4)),D/5,1/(1+K*5)),\nM=reverb(((p(((parseInt(\"f7hatfharefvhaqj\"[t/2&15],36)||-\"0097\"[t/64&3])-4))/16+sin(t*PI)/9)%2-1)*(1-t/2%1),45*48000/Bpm,1.2)/3,\nB=t<256?0:lp((p(-\"5597\"[t/64&3]-4)/16%2-1),.1)*(1-t/8%1)*.5,\ntanh(M+B)" },
 };
 
 let beatWorkletReady = null;
@@ -10294,19 +10294,19 @@ function W17L1() {
 function W17L2() {
     let map = [
         "####################",
-        "#...X...C.C...X...U#",
+        "#...X.........X...U#",
         "#..##..#.###..##...#",
         "#..#...........#...#",
-        "#..X...#...#...X...#",
-        "#..X...#...#...X...#",
-        "#..#...#...#...#...#",
-        "#P.#...#...#...#...D",
-        "#..#...#...#...#...#",
-        "#..X...#...#...X...#",
-        "#..X...#...#...X...#",
+        "#..X...........X...#",
+        "#..X...........X...#",
+        "#..#...........#...#",
+        "#P.#...........#...D",
+        "#..#...........#...#",
+        "#..X...........X...#",
+        "#..X...........X...#",
         "#..#...........#...#",
         "#..##..###.#..##...#",
-        "#...X...C.C...X...H#",
+        "#...X.........X...H#",
         "####################",
     ];
     loadMap(map);
@@ -10545,7 +10545,7 @@ function W18L1() {
         "X..U..XX..........XX",
         "X.....XX....X.....XX",
         "X.....XX....X.....XX",
-        "XP..........X.....LD",
+        "XP..........X......D",
         "X.....XX....X.....XX",
         "X.....XX....X.....XX",
         "X.....XX..........XX",
