@@ -440,7 +440,11 @@ let levels = [
 	W11L1, W11L2, W11L3, W11L4, W11L5, W11L6, W11L7, W11L8, W11L9,
 	W12L1, W12L2, W12L3, W12L4, W12L5, W12L6, W12L7, W12L8, W12L9,
 	W13L1, W13L2, W13L3, W13L4, W13L5, W13L6, W13L7, W13L8, W13L9,
-	W14L1, W14L2, W14L3, W14L4, W14L5, W14L6, W14L7, W14L8, W14L9
+	W14L1, W14L2, W14L3, W14L4, W14L5, W14L6, W14L7, W14L8, W14L9,
+	W15L1, W15L2, W15L3, W15L4, W15L5, W15L6, W15L7, W15L8, W15L9,
+	W16L1, W16L2, W16L3, W16L4, W16L5, W16L6, W16L7, W16L8, W16L9,
+	W17L1, W17L2, W17L3, W17L4, W17L5, W17L6, W17L7, W17L8, W17L9,
+	W18L1, W18L2, W18L3, W18L4, W18L5, W18L6, W18L7, W18L8, W18L9, W18L10, W18L11, W18L12, W18L13, W18L14, W18L15, W18L16, W18L17, W18L18,
     ];
 let hazardWall = null;
 let hazardWallSpeed = 0;
@@ -531,119 +535,26 @@ let beatPhase = 0;
 let beatMuted = false;
 
 const WORLD_BEATS = {
-    1: { mode: "byte", rate: 8000, gain: 1.0, code: "p=1.0,(12/p*t&t>>8|9/p*t&t>>4|15/p*t&t>>4)|((t**9)%64)+(4e7/(t*2%4096+(t%8192)))*!(t>>10&3)" },
-    2: {
-        mode: "float",
-        rate: 44100,
-        gain: 1.0,
-        code: `t || (
-	\x60
-	tuning = 452,
-	EDO = 12,
-
-
-	filtCutBuf = [],
-	filtResBuf = [],
-	combAPBuf = [],
-
-	btf = k => k % 256 / 128 - 1,
-
-	rv = x => 2 * x - 1,
-
-	cCA = (x, y, z = 0) => x.charCodeAt(y) - z,
-
-	note = (x, M, X, y, z) => tuning / 440 * 27.5 * 2 ** ((M ? cCA(X, y, z) : x) / EDO) / 187.5 * ! (M ? X[y] === " " : 0),
-
-	itrp = (x, y) => ! (x[y] === " "), 
-
-	lp = (inp, cut, res, iter, resfb) => {
-		y = inp;
-		for (i = 0; i < iter; ++i) {
-			count = counter ++;
-			filtCutBuf[count] ??= filtResBuf[count] ??= 0;
-			filtResBuf[count] *= resfb;
-			res == 0 ? (filtCutBuf[count] += (y - filtCutBuf[count]) * cut) :
-				(filtCutBuf[count] += filtResBuf[count] += (y - filtCutBuf[count] - filtResBuf[count] * res) * cut);
-			y = filtCutBuf[count]
-		}
-		return y
-	},
-
-	hp = (inp, cut, res, iter, resfb) => {
-		return inp - lp(inp, cut, res, iter, resfb)
-	},
-
-	comb_ap = (t, inp, mode, len, gain, fb, mod_vol, mod_func, cancel_k) => {
-		count = counter ++;
-		modulo = count + (t + 128 * mod_vol - round(mod_func)) % len;
-		combAPBuf[modulo] ??= 0;
-		y = mode ? combAPBuf[modulo] * fb - gain * inp : inp + combAPBuf[modulo] * fb;
-		t % 1 ? 0 : combAPBuf[count + t % len] = mode ? inp + y * gain : y * gain;
-		counter += len;
-		return y + inp * cancel_k
-	},
-
-	reverb = (t, inp, gain_diff, gain_del, feedback, del_k, diff_iter, del_iter, diff_val, diff_sub, del_val, del_sub, mod_vol, mod_speed, mod_sub, mod_func = x => x, filter = y => y, dry, wet) => {
-		out = out_2 =  0;
-		for (diff_i = 0; diff_i < diff_iter; ++ diff_i) {
-			out += comb_ap(t, inp, 1, diff_val - diff_sub * diff_i, gain_diff, feedback, 0, 0, gain_diff)
-		};
-		for (del_i = 0; del_i < del_iter; ++ del_i) {
-			out_2 += comb_ap(t, diff_iter > 0 ? out : inp, 0, del_val - del_sub * del_i, gain_del, feedback, 1, mod_func(mod_speed - mod_sub) * mod_vol, del_k)
-		};
-		return hp(filter(out_2) * wet + inp * dry, .005, 0, 1, 0)
-	},
-
-	chorus = (t, inp, len, gain, mod, cncl) => {
-		return comb_ap(t, hp(inp, .005, 0, 1, 0), 0, len, gain, 1, 1, mod, 0) + cncl * inp
-	},
-
-	soft = (inp, assym) => {
-		return tanh(inp + assym)
-	},
-
-	adsr = (t, len, a, d, s, r) => {
-		_a = min((t / 256 * len % 1) * (1 / a), 1);
-		_d = max((((len * t + (256 - (256 * a))) / 256 % 1) * - (1 / d)) + 1, s);
-		_ad = (_a >= 1 ? 0 : _a) + (_d == s ? 0 : _d);
-		return (_ad + (_ad != 0 ? 0 : 1) * min((-(len * t) % 256 / 256 + 1) * (1 / r), s)) || s
-	},
-
-	osc = (t, f, type, d, w, d_a, d_b, d_f = X => X) => {
-		TYPE = f => type === "sin" ? sin(t * f * PI / 128) : type === "tri" ? rv(abs(btf(t * f))) : type === "saw" ? btf(t * f) : type === "pul" ? rv(t * f % 256 > d) : type === "wvtab" ? rv(cCA(w, t * f * w.length / 256 % w.length, 48) / 128 * 64 / 39) : 0;
-		return btf(t * f) == -1 ? 0 : (d_a && (TYPE(f + d_b * d_f(d_a - 1)) + osc(t, f, type, d, w, d_a - 1, d_b, X => d_f(X))))
-	},
-
-	R = random,
-
-	tr = 0,
-
-
-	bass = synth1 = ch1 = ch2 = ch3 = ch4 = ch5 = synth2 = 0,
-
-	saw = (t, x, a) => osc(t, 1, "saw", 0, 0, a, x, _ => sin(2 * _)) / 3,
-
-	synth_1 = t => soft(sin(t * PI / 128 + osc(t, 1, "sin", 0, 0, 1, 0) / 4), 0)
-	\x60
-	),
-
-    counter = 0,
-    BPM = 60,
-    BPM /= 45000,
-    T = tr ++ * BPM,
-    I = T / 128,
-
-	bass += lp(note(0, 1, "cegg", ~~ I % 4, 96), .0003, 0, 1, 0),
-	synth1 += note(0, 1, "cgjnoscgeilqsueigjnsuvgjgjnsvzng", ~~ (I * 8) % 32, 60),
-	ch1 += note(0, 1, "cbee", ~~ I % 4, 60),
-	ch2 += note(0, 1, "gegg", ~~ I % 4, 60),
-	ch3 += note(0, 1, "jijj", ~~ I % 4, 60),
-	ch4 += note(0, 1, "nlnn", ~~ I % 4, 60),
-	ch5 += note(0, 1, "qnsu", ~~ I % 4, 60),
-	synth2 += note(0, 1, S2_ar = " njg", S2_t = ~~ I % 4, 48),
-
-	[.99, 1.01].map(X => soft((soft(lp(saw(bass, .01 * X, 3) * 1.3 + saw(2 * bass, .01 * X, 3), .003, 1, 1, .9) * .7, 0) + reverb(t, synth_1(synth1) * lp(adsr(I, 2048, .2, 1, .2, 0), .01, 0, 1, 0) * 1.2 + synth_1(synth2 + sin(t * PI / 12800 * X) * 128) * adsr(I, 256, 1, .001, 0, 0) * itrp(S2_ar, S2_t) * .65, .87, .87, 1, -.87, 2, 3, 5125, 901, 8645, 500, 1, 5e4, 1000, x => sin(1 / x * t * PI + 100 * X - 100) * 36, y => y, .4, .15) * .9 + chorus(t, lp([ch1, ch2, ch3, ch4, ch5].map(x => saw(x, .006, 2)).reduce((x, i) => x + i) / 5, .004, 1, 1, .9), 12288, .9, sin(t * PI / 32e3 * X) * 64, -.6) * 1.1) * .6 + lp(rv(R()), .005, 0, 1, 0), 0))`
-    },
+    // 0 = title screen
+    0: { mode: "float", rate: 44100, gain: 1.0, code: "t||(Z=[],F=[],Bpm=148),X=0,lp=(a,c)=>(Y=X++,Z[Y]??=0,Z[Y]+=(a-Z[Y])*c),hp=(a,c)=>a-lp(a,c),bp=(a,h,l)=>hp(lp(a,l),h),lb=(a,c,e)=>a+lp(a,c)*e,\nR=(x,y,z)=>(\n\tC=c++,\n\tF[C]??=Array(y+1|0).fill(0),\n\tF[C][_=T%y|0]*=z,\n\tF[C][_]+=bp(x,.003,.7)||0),\nc=0,\nT=t,\nt*=Bpm/36e4,\nS=((t>>9)&1)*5,\np=K=>T*11/85*2**((K+S-7)/12),r=(j,x)=>x+1&&((j*1.002**x%1)+(j/1.002**x%1)-1)*.8**x+r(j+1e7*sin(x)**2,x-1)||0,reverb=(I,D,K)=>R(R(R(R(R(I,D,1/(1+K)),D/2,1/(1+K*2)),D/3,1/(1+K*3)),D/4,1/(1+K*4)),D/5,1/(1+K*5)),\nM=reverb(((p(((parseInt(\"f7hatfharefvhaqj\"[t/2&15],36)||-\"0097\"[t/64&3])-4))/16+sin(t*PI)/9)%2-1)*(1-t/2%1),45*48000/Bpm,1.2)/3,\nB=t<256?0:lp((p(-\"5597\"[t/64&3]-4)/16%2-1),.1)*(1-t/8%1)*.5,\ntanh(M+B)" },
+    1: { mode: "byte", rate: 6000, gain: 1.0, code: "p=1.0,\n(12/p*t&t>>8|9/p*t&t>>4|15/p*t&t>>4)|\n((t**9)%64)+\n(4e7/(t*2%4096+(t%8192)))*!(t>>10&3)" },
+    2: { mode: "float", rate: 44100, gain: 1.0, code: "t || (\n\ttuning = 452,\n\tEDO = 12,\n\n\n\tfiltCutBuf = [],\n\tfiltResBuf = [],\n\tcombAPBuf = [],\n\n\tbtf = k => k % 256 / 128 - 1,\n\n\trv = x => 2 * x - 1,\n\n\tcCA = (x, y, z = 0) => x.charCodeAt(y) - z,\n\n\tnote = (x, M, X, y, z) => tuning / 440 * 27.5 * 2 ** ((M ? cCA(X, y, z) : x) / EDO) / 187.5 * ! (M ? X[y] === \" \" : 0),\n\n\titrp = (x, y) => ! (x[y] === \" \"), \n\n\tlp = (inp, cut, res, iter, resfb) => {\n\t\ty = inp;\n\t\tfor (i = 0; i < iter; ++i) {\n\t\t\tcount = counter ++;\n\t\t\tfiltCutBuf[count] ??= filtResBuf[count] ??= 0;\n\t\t\tfiltResBuf[count] *= resfb;\n\t\t\tres == 0 ? (filtCutBuf[count] += (y - filtCutBuf[count]) * cut) :\n\t\t\t\t(filtCutBuf[count] += filtResBuf[count] += (y - filtCutBuf[count] - filtResBuf[count] * res) * cut);\n\t\t\ty = filtCutBuf[count]\n\t\t}\n\t\treturn y\n\t},\n\n\thp = (inp, cut, res, iter, resfb) => {\n\t\treturn inp - lp(inp, cut, res, iter, resfb)\n\t},\n\n\tcomb_ap = (t, inp, mode, len, gain, fb, mod_vol, mod_func, cancel_k) => {\n\t\tcount = counter ++;\n\t\tmodulo = count + (t + 128 * mod_vol - round(mod_func)) % len;\n\t\tcombAPBuf[modulo] ??= 0;\n\t\ty = mode ? combAPBuf[modulo] * fb - gain * inp : inp + combAPBuf[modulo] * fb;\n\t\tt % 1 ? 0 : combAPBuf[count + t % len] = mode ? inp + y * gain : y * gain;\n\t\tcounter += len;\n\t\treturn y + inp * cancel_k\n\t},\n\n\treverb = (t, inp, gain_diff, gain_del, feedback, del_k, diff_iter, del_iter, diff_val, diff_sub, del_val, del_sub, mod_vol, mod_speed, mod_sub, mod_func = x => x, filter = y => y, dry, wet) => {\n\t\tout = out_2 =  0;\n\t\tfor (diff_i = 0; diff_i < diff_iter; ++ diff_i) {\n\t\t\tout += comb_ap(t, inp, 1, diff_val - diff_sub * diff_i, gain_diff, feedback, 0, 0, gain_diff)\n\t\t};\n\t\tfor (del_i = 0; del_i < del_iter; ++ del_i) {\n\t\t\tout_2 += comb_ap(t, diff_iter > 0 ? out : inp, 0, del_val - del_sub * del_i, gain_del, feedback, 1, mod_func(mod_speed - mod_sub) * mod_vol, del_k)\n\t\t};\n\t\treturn hp(filter(out_2) * wet + inp * dry, .005, 0, 1, 0)\n\t},\n\n\tchorus = (t, inp, len, gain, mod, cncl) => {\n\t\treturn comb_ap(t, hp(inp, .005, 0, 1, 0), 0, len, gain, 1, 1, mod, 0) + cncl * inp\n\t},\n\n\tsoft = (inp, assym) => {\n\t\treturn tanh(inp + assym)\n\t},\n\n\tadsr = (t, len, a, d, s, r) => {\n\t\t_a = min((t / 256 * len % 1) * (1 / a), 1);\n\t\t_d = max((((len * t + (256 - (256 * a))) / 256 % 1) * - (1 / d)) + 1, s);\n\t\t_ad = (_a >= 1 ? 0 : _a) + (_d == s ? 0 : _d);\n\t\treturn (_ad + (_ad != 0 ? 0 : 1) * min((-(len * t) % 256 / 256 + 1) * (1 / r), s)) || s\n\t},\n\n\tosc = (t, f, type, d, w, d_a, d_b, d_f = X => X) => {\n\t\tTYPE = f => type === \"sin\" ? sin(t * f * PI / 128) : type === \"tri\" ? rv(abs(btf(t * f))) : type === \"saw\" ? btf(t * f) : type === \"pul\" ? rv(t * f % 256 > d) : type === \"wvtab\" ? rv(cCA(w, t * f * w.length / 256 % w.length, 48) / 128 * 64 / 39) : 0;\n\t\treturn btf(t * f) == -1 ? 0 : (d_a && (TYPE(f + d_b * d_f(d_a - 1)) + osc(t, f, type, d, w, d_a - 1, d_b, X => d_f(X))))\n\t},\n\n\tR = random,\n\n\ttr = 0,\n\n\n\tbass = synth1 = ch1 = ch2 = ch3 = ch4 = ch5 = synth2 = 0,\n\n\tsaw = (t, x, a) => osc(t, 1, \"saw\", 0, 0, a, x, _ => sin(2 * _)) / 3,\n\n\tsynth_1 = t => soft(sin(t * PI / 128 + osc(t, 1, \"sin\", 0, 0, 1, 0) / 4) , 0)\n),\n\ncounter = 0,\nBPM = 60,\nBPM /= 45000,\nT = tr ++ * BPM,\nI = T / 128,\n\nbass += lp(note(0, 1, \"cegg\", ~~ I % 4, 96), .0003, 0, 1, 0),\nsynth1 += note(0, 1, \"cgjnoscgeilqsueigjnsuvgjgjnsvzng\", ~~ (I * 8) % 32, 60),\nch1 += note(0, 1, \"cbee\", ~~ I % 4, 60),\nch2 += note(0, 1, \"gegg\", ~~ I % 4, 60),\nch3 += note(0, 1, \"jijj\", ~~ I % 4, 60),\nch4 += note(0, 1, \"nlnn\", ~~ I % 4, 60),\nch5 += note(0, 1, \"qnsu\", ~~ I % 4, 60),\nsynth2 += note(0, 1, S2_ar = \" njg\", S2_t = ~~ I % 4, 48),\n\n[.99, 1.01].map(X => soft((soft(lp(saw(bass, .01 * X, 3) * 1.3 + saw(2 * bass, .01 * X, 3), .003, 1, 1, .9) * .7, 0) + reverb(t, synth_1(synth1) * lp(adsr(I, 2048, .2, 1, .2, 0), .01, 0, 1, 0) * 1.2 + synth_1(synth2 + sin(t * PI / 12800 * X) * 128) * adsr(I, 256, 1, .001, 0, 0) * itrp(S2_ar, S2_t) * .65, .87, .87, 1, -.87, 2, 3, 5125, 901, 8645, 500, 1, 5e4, 1000, x => sin(1 / x * t * PI + 100 * X - 100) * 36, y => y, .4, .15) * .9 + chorus(t, lp([ch1, ch2, ch3, ch4, ch5].map(x => saw(x, .006, 2)).reduce((x, i) => x + i) / 5, .004, 1, 1, .9), 12288, .9, sin(t * PI / 32e3 * X) * 64, -.6) * 1.1) * .6 + lp(rv(R()), .005, 0, 1, 0), 0))" },
+    3: { mode: "byte", rate: 32000, gain: 1.0, code: "((\n(!((t>>16)>1)?0:(((180087432>>(3*(trunc((t/2*((((t>>16>3?((15732480>>((t>>17)%32)&1)?1281390976:1616216192):0)>>(((t>>15)%4)*8))&255)/128)%256)/25.6))))%8\n\n+3*(trunc((t/2*((((t>>16==3?2155905152:((15732480>>((t>>17)%32)&1)?1281390976:1616216192))>>(((t>>15)%4)*8))&255)/128)%256)/66)))*((t>>4)%256>144?3+(((~t>>3)&255)/256)*7:(t>>4)%256<32?3+(((t>>1)&255)/256)*7:10)*(((t>>6)%256)/512+0.5)*(~(((t>>17)!=1?((t>>16)%4!=3?286331153:3507556625):0)>>((t>>12)%32))&1)))*(t>>17==1?((t>>9)%256/512+0.5):1)*1\n\n+((trunc(((~t>>4)&255)/32)*t/4)*(((((t>>16)>3)?(((t>>16)%4)!=3?286331153:3507556625):(((t>>16)==3)?3623878656:0))>>((t>>12)%32))&1)&128)/2.3\n\n+(((trunc(t/3)*trunc(t/3)*2.642347)&255)*(((~t>>4)&255)/256)*((((t>>16)>3?(((t>>16)%4)!=3?269488144:3490713616):((t>>16)==3?3623878656:0))>>((t>>12)%32))&1)/3)\n\n+(((((t*1.325*(1.02+((364062728>>(((1125253384>>(((t>>13)%8)*4))&15)*6))&63)/64))%256>((t>>10)%256)?35*((16638>>((t>>13)%16))&1):0))\n\n+(((t*1.325*(1.02+((455214144>>(((1162023440>>(((t>>13)%8)*4))&15)*6))&63)/64))%256>((t>>10)%256)?35*((48896>>((t>>13)%16))&1):0)))*((t>>16)>3?(((t>>7)&255)/512+0.75):1)*(((~t>>5)&255)/144+0.25)*0.8\n\n+((((t*1.325*(1.02+((364062728>>(((1125253384>>(((t-12288>>13)%8)*4))&15)*6))&63)/64)+128)%256>((t-12288>>10)%256)?35*((16638>>((t-12288>>13)%16))&1):0))\n\n+(((t*1.325*(1.02+((455214144>>(((1162023440>>(((t-12288>>13)%8)*4))&15)*6))&63)/64)+128)%256>((t-12288>>10)%256)?35*((48896>>((t-12288>>13)%16))&1):0)))*(((~t-12288>>5)&255)/144+0.25)*0.4)*((15732480>>((t>>17)%32)&1)?0:1)\n\n+0\n\n)/1.5\n)*2" },
+    4: { mode: "float", rate: 20000, gain: 1.0, code: "(()=>{if(t==0){fx=[];dlybuf=[]}lpf=(inp,cut)=>(lpf_fxii=fxi++,fx[lpf_fxii]??=0,fx[lpf_fxii]+=(inp-fx[lpf_fxii])*cut);hpf=(inp,cut)=>inp-lpf(inp,cut);bpf=(inp,hcut,lcut)=>hpf(lpf(inp,lcut),hcut);dMax=1e5;dly=multiTapDelay=(inp,heads,mix,fbfn=x=>x)=>{dly_fxii=dlyfxi++;dlybuf[dly_fxii]??=new Float32Array(dMax);dly_wi=dt%dMax;dly_feed=inp;dly_out=0;for(let head of heads){dly_ri=dlybuf[dly_fxii][(dMax+dt-round(head.t))%dMax];dly_feed+=dly_ri*head.fb;dly_out+=dly_ri*head.m}dlybuf[dly_fxii][dly_wi]=fbfn(dly_feed);return inp*(1-mix)+dly_out*mix};var fxi=0;var dlyfxi=0;var dt=t;const bpm=128;const sr=24e3;const spb=(60/bpm)*sr;var sec=t/sr;var ts=sec*(bpm/60)*16384;var tt=sec*256*426*2**(4/12);vol=(dB=0)=>10**(dB/20);let hex=\"4b6f6e6e6963686977617e20686920686921212049276d205072697363696c6c612d6368616e2c206120737061726b6c696e6720616c69636f726e20706f6e792077686f206c6f76657320616c6c207468696e6773206d61676963616c2049276d20612070726f75642066616e206f66204d79204c6974746c6520506f6e7920616e6420556d61204d7573756d652c20737072656164696e6720667269656e64736869702c2066756e2c20616e64206b6972612d6b69726120766962657320776865726576657220492074726f747e21\";let mseq=tt/4*2**(parseInt([\"07EFMQRY\",\"3AEJMQVT\",\"8CFJKORW\",\"AEFHMQRT\"][ts>>17&3][7&((\"0x\"+hex[(ts>>12)%hex.length])^(ts>>12&5))],36)/12);let bseq=tt*2**(parseInt(\"CF8A\"[ts>>17&3],36)/12);kick=()=>sin(16*(ts%4096)**.25+(random()-.5)/24)*1.5*(1-(ts/4096%1)**4)*!(ts>>12&3);snare=()=>bpf(random(),.55,.65)*2.5*(1-(ts/32768+.5)%1)**1.5*1.25;hat=()=>hpf(random(),.2)*(1-ts/4096%1)**2;melody=(phase)=>pwm(phase,sin(ts*PI/16384/3)/2);bass=(phase,lr)=>saw(phase/16)+saw(phase/(lr?8.04:7.96));pwm=(phase,dutyCycle=0,shapeMode)=>phase?sign((shapeMode?sin(phase*PI/128+1e-10):asin(sin(phase*PI/128+1e-10))/(PI/2))-dutyCycle)/2+dutyCycle/2:0;saw=time=>(time%256)/128-1;sinc=(phase)=>sin(sin(phase*PI/128)+sin(phase*PI/32)/8);bell=(phase,decay=1)=>(sinc(phase)*decay+sinc(phase*3.99)/2*decay**2+sinc(phase*10.025)/3*decay**3+sinc(phase*17.955)/4*decay**4)/1.75||0;let measure=ts>>16;let isIntro=measure<16;let isVerse1=measure>=16&&measure<32;let isBuild1=measure>=32&&measure<48;let isDrop1=measure>=48&&measure<64;let isBreak=measure>=64&&measure<80;let isBuild2=measure>=80&&measure<96;let isDrop2=measure>=96&&measure<112;let isBridge=measure>=112&&measure<128;let isFinalDrop=measure>=128&&measure<144;let isOutro=measure>=144&&measure<160;let isDrop=isDrop1||isDrop2||isFinalDrop;let isBuild=isBuild1||isBuild2||isBridge;let masterFade=min(1,ts/524288);if(measure>=144){masterFade*=max(0,1-(ts-9437184)/1048576)}let buildProgress=(measure%16)/16+((ts%65536)/65536)/16;let buildRiser=isBuild?saw(ts*(0.5+buildProgress*3))*buildProgress*0.4:0;let playSnareRoll=0;if(isBuild){let rollSpeed=measure%16>=14?1024:(measure%16>=8?2048:4096);if(ts%rollSpeed<rollSpeed/2)playSnareRoll=snare()*buildProgress*1.2}let playKick=(isDrop||isVerse1||(isBuild&&(ts>>14)%2==0))?1:0;let playBass=isDrop?2.0:(isVerse1?0.8:0);let playDrums=(isDrop||isBreak||isVerse1)?1:0;let sidechain=isDrop?min(1,((ts%16384)/16384)*2.5+0.1):1;let sweep=1;if(isIntro)sweep=max(0.1,ts/1048576);if(isBreak)sweep=max(0.15,1-((ts-4194304)/1048576));if(isBuild)sweep=max(0.2,buildProgress);if(isBridge)sweep=max(0.1,buildProgress*1.5);out=(lr)=>{let dropHats=isDrop?hat(lr)*((ts%4096<2048)?1:0)*1.5:0;let drums=(kick(lr)*playKick)+((hat(lr)+snare(lr))*playDrums)+playSnareRoll+dropHats;let synth=dly(bpf(melody(mseq),.2,.75)*1.15+bell(mseq,exp(-ts%4096/7e3)),[{t:300+(lr?cos:sin)(t/4e3)*40,m:1,fb:0},{t:spb/(lr?2.05:1.95),m:.75,fb:.75}],.55,x=>hpf(x,.1));synth=lpf(synth,sweep*0.8+0.2)+buildRiser;synth*=sidechain;let bassline=lpf(bass(bseq,lr),.05+(1-ts/4096%1)**2*.8)*playBass*sidechain;let mixed=(drums+synth*1.5+bassline)*min(1,ts/16384%1*3)**2*1.4;return tanh(mixed/1.5)*vol(-1)*masterFade};return[out(0),out(1)]})()" },
+    5: { mode: "float", rate: 48000, gain: 1.0, code: "n1 = [0,3,5,7,12,15,19,24],\nn2 = [0,-2,-5,-2],\n\ntu=(48000**-1)*(32768*(80/120))*2,\ntt=t*tu,_=tt/2**19,â=x=>_>x&&_<x+1,\n\n_m1=_<18,\n$m1=_>4&&_<16,\n_m2=_>2&&_<3.75||_>4&&_<20,\n$m2=_>4,\n$1m2=_>6&&_<12||_>14,\n_h=_>4&&_<8||_>10&&_<18,\n_sh=x=>x>4&&x<8||x>12&&x<18,\n_ch=_>12&&_<18,\n_gh=_>4&&_<8||_>11&&_<15,\n_C=â(3)||â(7)||â(11)||â(15)||â(17)||â(19),\n\nN=PI/256,\nR=random,\n\nt?0:Z=[],X=0,lp=(a,c)=>(Y=X++,Z[Y]??=0,Z[Y]+=(a-Z[Y])*c),hp=(a,c)=>a-lp(a,c),\nn=(x,y)=>2**((x[y%x.length]+3)/12),\nti=(y,x)=>y%2**x,\nT=(x,y)=>ti(x,y)/2**y,\nT1=(x,y)=>1-T(x,y),\nsi=x=>_h?x*T(tt,15)**.6*1.1:x,\nfm=(a,b,c)=>sin(a*PI/128+sin(b*PI/128)*c),\n\nt||(\nV1=V2=0,\nec=Array(ñ=24576/tu|0).fill(0),\nec1=Array(ñ1=2e4/tu|0).fill(0),\nec2=Array(ñ2=44444/tu|0).fill(0),\nec3=Array(ñ3=24576/tu|0).fill(0),\nec4=Array(ñ4=2e4/tu|0).fill(0),\nec5=Array(ñ5=44444/tu|0).fill(0),\nec6=Array(ñ6=24576/tu|0).fill(0),\nec7=Array(ñ7=2e4/tu|0).fill(0),\nec8=Array(ñ8=44444/tu|0).fill(0)\n),\n\nV1+=lp(n(n1,tt>>13)*2**([0,-2,-5,-2][tt>>17&3]/12),.002),\nV2+=lp(n(n2,tt>>17),.001)*($1m2?'1248'[((tt>>13^tt>>14)-((tt>>13)+(tt>>14^tt>>17^tt>>15)))&3]:1),\n\nout=F=>\n(f=(ô,â)=>F==0?ô:â,\n\nm1=(m1=\nlp(tanh(sin(V1*N*f(4.01,3.99)*(t&1?1:2))+sin(V1*N*f(1.997,2.003)*(t&1?.995:1.005))-asin(sin(V1*(t&1?.993:1.007)*N*f(8.05,7.95)))*$m1),_>2?1:T(tt,20)**3*.99+.01)*_m1*($m1?PI:2)/(_>2?1:T(tt,20)**3*.5+.5)\n+ec[t%ñ],ec[t%ñ]=m1/2+ec1[t%ñ1],ec1[t%ñ1]=m1/4+ec2[t%ñ1],ec2[t%ñ2]=m1/6),\nm2=(m2=lp(tanh(fm(fm(V2/f(2.01,1.99),V2/f(1.005,.995),E)/N,fm(V2/f(4.01,3.99),V2/f(.995,1.005),SQRT2)/N,2)*PI*($m2?8:1))*($1m2?2.3:SQRT2)*_m2,_<18?1:T1(tt,20)**3*.99+.01)/(_<18?1:T1(tt,20)**3*.5+.5)\n+ec3[t%ñ3],ec3[t%ñ3]=lp(m2/2,.1)+ec4[t%ñ4],ec4[t%ñ4]=lp(m2/4,.2)+ec5[t%ñ5],ec5[t%ñ5]=lp(m2/6,.3)\n),\n\nh=tanh(sin(ti(tt,15)**.3*10)*2+(R()-R())/2)*2*.9995**ti(tt,15)*_h,\nsh=sin(ti(tt,15)**.1*200)*_sh(_)*(tt>>15&1)*9*.9994**ti(tt,15)+lp(R()-R(),.2)*_sh(_-1/16)*E*T1(tt+32768,16)**5,\nch=lp(R()-.5,.6)*sqrt(3)*.9997**ti(tt,14)*(tt>>14&1)*_ch,\ngh=hp(R()-.5,.1)*.9995**ti(tt,13)*!!(tt>>13&3)*_gh,\nC=(C=asin(sin(sin(ti(tt,19)*f(1.005,.995)/(40*T1(tt,19))>>2)*22222222222222))*_C*SQRT2*T(tt,19)**2\n+ec6[t%ñ6],ec6[t%ñ6]=C/2+ec7[t%ñ7],ec7[t%ñ7]=C/4+ec8[t%ñ8],ec8[t%ñ8]=C/6),\n\ntanh(\nsi(m1+m2+C)+h+sh+ch+gh\n)\n\n),\n\n[out(0),out(1)]" },
+    6: { mode: "float", rate: 44100, gain: 1.0, code: "m=[3,,2,3,,7,,7,8,,15,,14,,10,,8,,,,2,,-3,0,,3,2,,8,7,8,,14,12,20,,19,,14],M=40,\nq=n=>((n%M)+M)%M,\ns=p=>sin(t*2**((p??-1e10)/12)/96*PI),\nf=(p,d)=>(n=0,N=0,Array(d).fill(0).map(e=>n+=s(m[q(0|p-3*N++)])/(2**N)),min(1,10*(p%1))*min(1,10*(1-p%1))*n),\nf(t/1.5/(1<<12),8)" },
+    7: { mode: "float", rate: 44100, gain: 1.0, code: "t || (fx = {}), fxi = 0, T = t,\n\n\t/* Clipping */\nclip = (signal, mode = 0) => mode ? min(1, abs(signal)) * sign(signal) : tanh(signal),\n\n\t/* High-pass */\nhpf = (signal, id = \"hpf\", cut = .0025) => (\n\tfx[id] ??= 0,\n\tsignal - (fx[id] += (signal - fx[id]) * cut)\n),\n\n\t/* Delay Line */\ndlay = (signal, length, feedback) => (\n\tlength = round(length),\n\tbuffer = fx[++fxi] ??= Array(length).fill(0),\n\toutput = signal + buffer[T % length],\n\tbuffer[T % length] = output * feedback,\n\toutput\n),\n\n\t/* Additive mixing */\nmix = (...channels) => channels.reduce((inst_x, inst_y) => inst_x + inst_y, 0),\n\n\t/* Delta PCM simulation */\npresets = {\n\tdefault: {rate: 33143.94, steps: 32},\n\tportable: {rate: 48000, steps: 24},\n\tretropocket: {rate: 22050, steps: 16},\n\tnes: {rate: 12604, steps: 32}\n},\n\ndpcm = (signal, mix = 1, preset = \"default\", id = \"default\") => {\n\tlet config;\n\n\tif (typeof preset === \"string\") {config = presets[preset];} else {config = preset;};\n\n\tif (!config) {throw new ReferenceError(`Unknown DPCM preset: ${preset}`);};\n\n\t// Create state\n\tlet state = fx[id];\n\n\tif (!state) {state = fx[id] = {output: 0, target: 0, frame: -1, gate: 0};};\n\n\t// Cache preset values\n\tconst sampleRate = config.rate;\n\tconst stepCount = max(1, trunc(config.steps));\n\tconst stepSize = 1 / stepCount;\n\n\t// Clamp mix\n\tmix = max(0, min(1, mix));\n\n\t// Current sample frame\n\tconst frame = (t * sampleRate / sr) | 0;\n\n\t// Input gate\n\tstate.gate = abs(signal) > 0 ? 1 : 0;\n\n\t// Update once per DPCM sample\n\tif (frame !== state.frame) {\n\n\t\tstate.frame = frame;\n\n\t\tconst input = max(-1, min(1, signal));\n\n\t\tif (input > state.target) {\n\t\t\tstate.target += stepSize;\n\t\t} else {\n\t\t\tstate.target -= stepSize;\n\t\t}\n\t}\n\n\t// Slew toward target\n\tstate.output += state.target - state.output;\n\n\t// Reflect at limits\n\tif (state.output > 1) {\n\t\tstate.output = 1 - state.output;\n\t}\n\n\tif (state.output < -1) {\n\t\tstate.output = -1 - state.output;\n\t}\n\n\t// Dry/wet mix\n\treturn state.output * state.gate * mix + signal * (1 - mix);\n},\n\n\t/* chords */\nchrd = (tone = t, note = [0], trnsp = 0, wave = input => input % 2 - 1) => {\n   let chr = 0; let poly = 4;\n\n   if (typeof note == \"string\")\n      note = [...note].map(x => parseInt(x, 36));\n\n   for (let idx = 0; idx < min(poly, note.length); idx++)\n      chr += wave(tone * 2 ** ((note[idx] + trnsp) / 12));\n\n   return poly ? chr / poly : 0;\n},\n\n\t/* Track Settings */\nbpm = 140,\nsr = 48e3,\nspb = (60 / bpm) * sr,\nsec = t / sr,\nts = sec * (bpm / 60) * 16384,\nswg = 1, ts -= (ts / 4 & 2048) * swg, /* SWANG */\ntt = sec * 440 * 256 * 2 ** (-6 / 12) / 2,\ngain = (dB = 0) => 10 ** (dB / 20),\n\n\t/* Sequencers */\nnot = (string = \"\", index) => 2 ** (parseInt(string[index], 36) / 12),\nseq = (string = \"\", index) => parseInt(string[index], 36),\nrhm = max(((0xb1b6edbb >> (ts >> 12 & 30) & 3) - ts / 8192 % 1) / 4, 0),\nrhb = max(((0xbefbdbdb >> (ts >> 12 & 30) & 3) - ts / 8192 % 1) / 4, 0),\nsnc = ((ts >> 13 & 15) > 6) + (ts >> 16 | 1) - 1,\ngrc = (string, index, speed) => 2 ** (parseInt(string[index] - string[index] *!! speed, 36) / 12),\n\n\t/* Song progression */\nprog = (str = \"\", spd = 0) => {if (str === \" \") return 0; return str[ts >> spd] | 0},\nkProg = prog(\"011111011100\", 19), /*   kick    */\nrProg = prog(\"011111011110\", 19), /*    rim    */\nnProg = prog(\"111111111110\", 19), /*   noise   */\naProg = prog(\"001111001110\", 19), /*    arp    */\nmProg = prog(\"001111001111\", 19), /*   melody  */\nlProg = prog(\"000000111111\", 19), /*   lead    */\ncProg = prog(\"111111111111\", 19), /*  chords   */\nbProg = prog(\"111111111111\", 19), /*   bass    */\n\n\t/* Melodics */\nmel = tt * not(\"      9 ggeec eeee  ggee  7 bbc ee  ggee  cc  bb  ccbb99  7 99b cc  5 55  55  cc  bb7 77  55  55  443 4444444444    4444555577  99  9 99  99  gg  eec ee  7 bbc ee  jjee  ccb bb  ccbb99  bbc gg  hhggeeeeeeee            ccb cccccccccccccccccc\", ts >> 12 & 255) / grc(\"00002000002000200000000200000000100000010000000000000000000000002000000200000000200000020000000200000000000000010000000000000\", ts >> 13 & 127, ts >> 11 & 3),\nmel2 = tt * not(\"c 9j c ee 7 b c e je b cc b 9 b c 5h g ee c b c b 7g b cc 7 c e\", ts >> 13 & 63) / grc(\"0002000200000000002000010000000010000002000000000000000100001000\", ts >> 13 & 63, ts >> 11 & 3),\nbas = tt * not(\"554927cc55492500\", snc & 15) * not(\"00    7 77    0 00    7 77  00\", ts >> 12 & 31),\nchrN = [\n\t\"59cg\", \"58ce\", \"47be\", \"479c\",\n\t\"259c\", \"257b\", \"047b\", \"047a\",\n\t\"59cg\", \"58ce\", \"47be\", \"479d\",\n\t\"259c\", \"058c\", \"047b\", \"047b\"\n][((ts >> 17 & 7) > 6 ? 14 : snc & 15)],\narp = tt * not(chrN, ts >> 10 & 3),\n\n\t/* Waveforms */\n/* 2A03 */\npul = (phase, id = \"pul\", width = 25.0) => hpf((phase / 256 % 1 < width / 100 ? 1 : -1) - (width / 50 - 1), id) / 2 || 0,\ntri = (phase, id = \"tri\") => hpf(asin(sin((phase | 7) * PI / 128)) / PI, id) || 0,\nnoi = (level, id = \"noi\") => (\n\thpf(sign(T % 2 ** (6 - (level % 7)) ? fx[++fxi] : fx[++fxi] = random() - random()) / 2, id) || 0\n),\ndmc = (signal, id = \"dpcm\") => hpf(dpcm(signal, 1, \"default\", id), id + \" \"),\n\n/* VRC6 */\nsaw = (phase, id = \"saw\") => hpf(round((phase / 128 % 2 - 1 || 0) * 3.5) / 4, id),\n\n/* OPLL */\nfmw = (phase, level) => sin((fT = ((phase - 7) | 7) * PI / 128) + sin(fT * 1.005 + cos(fT * 2)) * level) * 1.2,\n\n\t/* Drums */\nkik = tanh(sin(sqrt(ts % 8192)) * .9995 ** (ts % 8192)) * (1 - min(1, ts / 8192 % 1) ** 4) / 1.3,\nrim = sin(t / 13 * 2 + sin(t / 5 * 2)) * .998 ** (ts % 8192) * 4,\ndrm = kik * seq(\"1001100100001000\", ts >> 13 & 15) * kProg + rim * seq(\"0010010010010010\", ts >> 13 & 15) * rProg,\n\n\t/* Channels */\n/* 2A03 */\nch_00 = lr => dlay((pul(mel, \"pul0\", 15)) / 3.5 * mProg, spb * 3 / 4 * (lr ? .995 : 1.005), .3),\nch_01 = lr => pul(arp * (lr ? 1.005 : .995), \"pul1\") * rhm / 3.5 * aProg,\nch_02 = tri(bas / 4) * rhb ** 2 * 2 * bProg,\nch_03 = () => noi(seq(\"1535535535535535\", ts >> 13 & 15)) * (1 - ts / 4096 % 1) *! (ts >> 12 & 1) / 4.5 * nProg,\nch_04 = dmc(drm, \"dpcm\"),\n\n/* VRC6 */\nch_05 = lr => dlay((pul(mel * 2 * (lr ? .995 : 1.005), \"pul2\", 40)) / 7 * mProg, spb / 2, .45),\nch_06 = lr => dlay((pul(mel2 * 4 * (lr ? .997 : 1.003), \"pul3\", 50)) / 10 * lProg, spb * 3 / 4, .55),\nch_07 = lr => saw(bas / 2 * (lr ? .995 : 1.005)) * rhb ** 2 / 2 * bProg,\n\n/* OPLL */\nch_08 = lr => chrd(tt, chrN, 0, inp => hpf(fmw(inp * (lr ? .995 : 1.005), rhm ** 2 + .5, 1.005), \"chrd\", .002) * (rhm ** 1.55 + .05)) * cProg,\n\n\t/* Output */\nout = lr => hpf(round(clip(mix(\n\tch_00(lr),\n\tch_01(lr),\n\tch_02,\n\tch_03(lr),\n\tch_04,\n\tch_05(lr),\n\tch_06(lr),\n\tch_07(lr),\n\tch_08(lr)\n) * gain(-.65), 0) * 48) / 48, \"mast\", .0002),\n\n[out(0), out(1)]" },
+    8: { mode: "float", rate: 28000, gain: 1.0, code: "π = pi = Math.PI,\nτ = tau = 2 * Math.PI,\nfm = (phase, index = 1, mod = 0, fb = 0, mix = 1) => sin(tau * phase + index * sin(mod * tau * phase + fb * sin(mod * tau * phase)) * mix) || 0,\nt || (a = Array(n = 8096).fill(0)),\n\ntanh((\nfm(2 * cbrt(t % 8192) ** .65, 1, (1 - t / 8192 % 1) ** 2, 1, 1) * (1 - (t / 8192 % 1) ** 4) * \"1  11   \"[t >> 13 & 7] * 2\n+ fm(fm((t % 8192) / 210, 1, 8 * (1 - t / 8192 % 1) ** 32, 2, 2) * 2 * (1 - t / 8192 % 1) ** 16 + (random() - .5) / 8 * .1 ** (100 / (t % 8192)) * (1 - t / 8192 % 1) ** 2, 1, 2, 2) *! (t >> 13 & 3 ^ 2)\n+ fm((t % 8192) / 4, 4, .999 ** (t % 8192), 2, 2) * .998 ** (t % 8192)\n+ (x = fm(t * 2**((parseInt(\"c_______def_h_k_j___k___j_k_dcdc7_8___7_8___7_1___0_0_1_0_c_8701c_7___c_7_10107_c_f_d_e___d_d_k_d_d_a___d___jhdfk___m_m_n_m_rqpo\"[t >> 11 & 127], 36)) / 12) / 128, 2, 5, 1.55, 1 * (1 - t / 2048 % 1) ** .5) * (1 - (t / 2048 % 1) ** 12) + a[t % n], a[t % n] = x / 3, x)\n+ [...\"259e|259e|259e|047c|259e|259e|259e|047c|259e|259e|259e|047c|259e|259e|259e|37af\".split(\"|\")[t >> 14 & 15]].map(e => fm(t * 2 ** ((parseInt(e, 36) - 2) / 12) / 128, 1, 3, 3, abs(sin(t * PI / 8192)) * .65 + .35)).reduce((a, b) => a + b) / 4\n+ fm(t * 2 ** ((\"2220222022202223\"[t >> 14 & 15] - 2) / 12) / 512 * \"1021021010101020\"[t >> 12 & 15], 2, 1, 3, .55) * .9995 ** (t % 4096) * 2\n) / 2.5)" },
+    9: { mode: "byte", rate: 44100, gain: 1.0, code: "(~t>>15&31?((t+!(~t>>17&3)*t/9^t>>8|t*2/(8|\"0021\"[t>>17&3]&3))&255)*(t>>9&63)/99+((\"8767666656555545\"[t>>13&15]*13-\"8616262616181848\"[t>>13&15])%144*t>>7-!(t&6144)&50)*(t>>18?8:t>>15)/8:0)+(((t^t*6)&8191)*(t>>13&3?~t>>6&16383:t>>8&128|9)>>12&7)*(~t>>10&7)" },
+    10: { mode: "float", rate: 44100, gain: 1.0, code: "t || (fx = [], buf = {}), fxi = 0, dlyfxi = 0,\ndt = t,\n\nlpf = (a, c) => (\n\tfxii = fxi++,\n\tfx[fxii] ??= 0,\n\tfx[fxii] += (a - fx[fxii]) * c\n),\nhpf = (a, c) => a - lpf(a, c),\nbpf = (a, hc, lc) => hpf(lpf(a, lc), hc),\nbbf = (a, hc, lc, b) => a + bpf(a, hc, lc) * b,\n\ncosp = (a, b, m) => {\n\tmu = (1 - cos(m * PI)) * .5;\n\treturn a * (1 - m) + b * m;\n},\nwsin = (phase) => (-cos(phase / 256 * PI) + 1) * 128 - .5,\ndMax = 1e5,\ndly = multiTapDelay = (inp, heads, mix, fbfn = x => x) => {\n\tdly_fxii = dlyfxi++;\n\tbuf[dly_fxii] ??= new Float32Array(dMax);\n\tdly_wi = dt % dMax;\n\tdly_feed = inp;\n\tdly_out = 0;\n\n\tfor(let head of heads){\n\t\tpos = dMax + dt - head.t;i0 = floor(pos) % dMax; i1 = (i0 + 1) % dMax; mu = pos - floor(pos);\n\n\t\tdly_ri = cosp(buf[dly_fxii][i0], buf[dly_fxii][i1], mu);\n\t\tdly_feed += dly_ri * head.fb;\n\t\tdly_out += dly_ri * head.m;\n\t};\n\n\tbuf[dly_fxii][dly_wi] = fbfn(dly_feed);\n\treturn inp * (1 - mix) + dly_out * mix;\n},\n\nt || (sli = []), slifxi = 0,\nslide = (input, portamento) => (\n\tsli_fxii = slifxi++,\n\tsi = sli[sli_fxii] ??= { out: 0, vel: 0, target: 0, noteOn: 0 },\n\n\tnoteOn = !isNaN(input) && !si.noteOn,\n\tsi.noteOn = !isNaN(input),\n\tsi.target = t ? input / t : t,\n\n\t!isNaN(input)\n\t\t? (\n\t\t\tsi.out += si.vel += (\n\t\t\t\tsi.target - si.vel\n\t\t\t) / (\n\t\t\t\tnoteOn\n\t\t\t\t\t? 1\n\t\t\t\t\t: (t > 2 ? (portamento || 1) : 1)\n\t\t\t)\n\t\t)\n\t\t: 0\n),\n\nbpm = 145, sr = 48e3, spb = 60 / bpm * sr,\nspeed = (bpm, sr) => t / sr * bpm / 60 * 16384,\ntune = (sr, freq, trsp = 0) => t / sr * 256 * freq * 2 ** (trsp / 12),\n\nts = speed(bpm, sr),\ntt = tune(sr, 440, 6),\n\ntext = 'PrincessPriscillaPT', // Input your text here\n\nletters = {\n\t'a': '. -',\n\t'b': '- . . .',\n\t'c': '- . - .',\n\t'd': '- . .',\n\t'e': '.',\n\t'f': '. . - .',\n\t'g': '- - .',\n\t'h': '. . . .',\n\t'i': '. .',\n\t'j': '. - - -',\n\t'k': '- . -',\n\t'l': '. - . .',\n\t'm': '- -',\n\t'n': '- .',\n\t'o': '- - -',\n\t'p': '. - - .',\n\t'q': '- - . -',\n\t'r': '. - .',\n\t's': '. . .',\n\t't': '-',\n\t'u': '. . -',\n\t'v': '. . . -',\n\t'w': '. - -',\n\t'x': '- . . -',\n\t'y': '- . - -',\n\t'z': '- - . .',\n\t' ': '\\t',\n\t'1': '. - - - -',\n\t'2': '. . - - -',\n\t'3': '. . . - -',\n\t'4': '. . . . -',\n\t'5': '. . . . .',\n\t'6': '- . . . .',\n\t'7': '- - . . .',\n\t'8': '- - - . .',\n\t'9': '- - - - .',\n\t'0': '- - - - -'\n},\n\nt || (\n\tmorseBits = [],\n\n\t(() => {\n\t\tconst push = (value, len) => {\n\t\t\twhile (len--) morseBits.push(value);\n\t\t};\n\n\t\tfor (let i = 0; i < text.length; i++) {\n\t\t\tlet c = text[i].toLowerCase();\n\n\t\t\tif (c == ' ') {\n\t\t\t\tpush(0, 7); // word gap\n\t\t\t\tcontinue;\n\t\t\t}\n\n\t\t\tlet code = letters[c];\n\t\t\tif (!code) continue;\n\n\t\t\tlet parts = code.split(' ');\n\n\t\t\tfor (let j = 0; j < parts.length; j++) {\n\n\t\t\t\t// dot = 1, dash = 3\n\t\t\t\tpush(1, parts[j] == '.' ? 1 : 3);\n\n\t\t\t\t// gap between dots/dashes\n\t\t\t\tif (j != parts.length - 1)\n\t\t\t\t\tpush(0, 1);\n\t\t\t}\n\n\t\t\t// gap between letters\n\t\t\tif (i != text.length - 1)\n\t\t\t\tpush(0, 3);\n\t\t}\n\t\tpush(0, 1);\n\t})(),\n\n\tmLen = morseBits.length\n),\n\nsupersaw = (phase, detune) => {\n\tlet sum = 0;\n\tlet phs = phase * detune;\n\n\tlet primes = [2, 3, 5, 7, 11, 13, 17, 23];\n\n\tfunction saw(phase) {\n\t\treturn ((1 + phase / 128) % 2 - 1) + (random() - .5) / 16;\n\t}\n\n\tfor (let voices = 0; voices < 8; voices++) {\n\t\tlet octave = 1 + !(voices & 3);\n\t\tlet prime = primes[voices];\n\n\t\tsum += phase\n\t\t\t? saw(\n\t\t\t\tphs * octave *\n\t\t\t\t(\n\t\t\t\t\t1 + prime * (.0016 * ((~voices & 1) - .5) / octave)\n\t\t\t\t)\n\t\t\t\t+ prime ** 2 * 71\n\t\t\t\t+ (voices & 1 ? cos : sin)(phs / 2e5 * prime / octave) * 41 / octave\n\t\t\t)\n\t\t\t: 0;\n\t}\n\n\treturn !!phase * cos(sqrt(phase * 4 % 1024) * PI / 16) / 10 + sum / 8 || 0;\n},\nstr = lr => lr ? 1.005 : .995,\n\nbm = tt * 2 ** (parseInt(\"8ACC\"[ts >> 15 & 3], 16) / 12) / 2,\n\na = lr =>\n\ttanh(\n\t\t(\n\t\t\ttanh(\n\t\t\t\tsin(\n\t\t\t\t\tcbrt(\n\t\t\t\t\t\ttan(bm * PI / 16 * 2.1875 / 280)\n\t\t\t\t\t\t- (9 * str(lr)) % bm * PI / 16 * 2.1875\n\t\t\t\t\t\t* tan(bm * PI / 16 * 2.1875 / (40 * str(lr)))\n\t\t\t\t\t\t% tan(bm * PI / 16 * 2.1875 / (80 * str(lr)))\n\t\t\t\t\t)\n\t\t\t\t)\n\t\t\t)\n\t\t) * min(1, ts / 16384 % 1 * 2) ** 4 * (lr ? (ts >> 19 ? 1 : -1) : 1) / 1.5 * (\n\t\t[\n    \t\t, .7, .5, , , .6, , .4,\n\t\t\t.2, .6, .4, , , .2, .6, .7\n\t\t][ts >> 12 & 15] ?? .3\n\t) ** 2 * 8 * .9995 ** (ts % 4096 + 1) * (morseBits[(ts >> 12) % mLen] ? 1 : .35)\n      \n\t\t+ bbf(tanh(sin(.999 ** (ts % 16384) * 60 + .9925 ** (ts % 16384) * 90 + .925 ** (ts % 16384) * 1e3 - tt * PI / 2048)), .1, .2, -1) * 2 * (1 - min(1, ts / 16384 % 1 * 2) ** 4)\n\n\t\t+ (\n\t\t\t(\n\t\t\t\tdly(\n\t\t\t\t\tsupersaw(\n\t\t\t\t\t\tslide(\n\t\t\t\t\t\t\ttt / 2 * 2 ** (\n\t\t\t\t\t\t\t\tparseInt(\"8 FM HQJ FH E A C FM HQJCFM H O \"[ts >> 12 & 31], 36)\n\t\t\t\t\t\t\t\t/ 12 - 1\n\t\t\t\t\t\t\t)\n\t\t\t\t\t\t, 500),\n\t\t\t\t\t\tstr(lr)\n\t\t\t\t\t)\n\t\t\t\t, [{t: spb * 3 / (lr ? 3.9375 : 4.0625), m: .55, fb: .55}], .6) * 1.75\n\t\t\t\t+ bpf(\n\t\t\t\t\tsupersaw(\n\t\t\t\t\t\tslide(\n\t\t\t\t\t\t\tbm / 8\n\t\t\t\t\t\t\t, 2e3)\n\t\t\t\t\t\t, lr ? 1.005 : .995\n\t\t\t\t\t\n\t\t\t\t\t)\n\t\t\t\t, .01, .5) * !!(ts >> 19)\n\t\t\t) * min(1, ts / 16384 % 1 * 2) * 2.5\n\n\t\t\t+ sin(\n\t\t\t\tsin(tt * PI / 128) * 2\n\t\t\t\t+ sin(tt * 6 * PI / 128 * str(lr))\n\t\t\t) * .999 ** (ts % 2048) / 2.5 * !!(morseBits[(ts >> 11) % mLen])\n\t\t) * min(1, t / 1e6)\n\t),\n\n[a(0), a(1)]" },
+    11: { mode: "float", rate: 32000, gain: 1.0, code: "BPM=200,\nsR=48e3,\nsPB=32768,\ntn=443.5, \ntr=0,\nedo=12,\n\ns=(x,y=13,z=0)=>x[z?y:(r/2**y)%x.length|0],\nms=(...x)=>p*2**(parseInt(s(...x),36)/12)||0,\n\ngS=(BPM,sR,sPB)=>abs(BPM/((120*sR)/sPB)),\ngP=(sR,tr,tn,edo)=>(1/sR*256)*tn*2**((tr-9)/12),\n\nq=(30*sR)/(BPM*2/3),\nb=x=>(x)%256/128-1,\nr=t*gS(BPM,sR,sPB),\np=t*gP(sR,tr,tn,edo),\ncl=(x,mn,mx)=>min(max(x,mn),mx),\nsaw=(x,y=1)=>atan(tan(x*PI/256+.1)*y)/(PI/2),\n\nt||(wsin=(phase)=>(-cos(phase/256*PI)+1)*128-.5,fx=[],dMax=1e6,lpf=lowPassFilter=(a,c)=>(lp_fxii=fxi++,fx[lp_fxii]??=0,fx[lp_fxii]+=(a-fx[lp_fxii])*c),hpf=highPassFilter=(a,c)=>a-lpf(a,c),bpf=bandPassFilter=(a,hc,lc)=>hpf(lpf(a,lc),hc),nf=notchFilter=(a,hc,lc)=>(hpf(a,hc)+lpf(a,lc))/1.75,dly=multiTabDelay=(audio,heads,dw,fbfn=x=>x)=>{dly_fxii=fxi++;fx[dly_fxii]??=Array(dMax).fill(0);dly_wi\t=dt%dMax;dly_feed=audio;dly_out=0;for(let head of heads){dly_ri=(dMax+dt-floor(head.t))%dMax;dly_feed+=fx[dly_fxii][dly_ri]*head.fb;dly_out+=fx[dly_fxii][dly_ri]*head.m}fx[dly_fxii][dly_wi]=fbfn(dly_feed);return audio*(1-dw)+dly_out*dw;}),fxi=0,dt=t,\n\nrh=[[{t:1e3+wsin(t/180),m:.6,fb:.3},{t:1e4+wsin(t/300),m:.5,fb:.5},{t:17e3+wsin(t/380),m:.3,fb:.7},{t:37e3+wsin(t/420),m:.2,fb:.9},{t:q*1.005+wsin(t*1.005/256),m:.75,fb:.75}],[{t:11e2+wsin(t/200),m:.6,fb:.3},{t:13e3+wsin(t/320),m:.5,fb:.5},{t:14e3+wsin(t/320),m:.3,fb:.7},{t:4e4+wsin(t/450),m:.2,fb:.9},{t:q*.995+wsin(t*.995/256),m:.75,fb:.75}]],\n\nt||(lprfx=[]),lprfxi=0,\n\nlpr=lowPassResonance=(a, c, r)=>(\n\tlpr_fxii = lprfxi ++,\n\tlprfx[lpr_fxii] ??= [0, 0, 0, 0],\n\tlprfx[lpr_fxii][0] += (a - lprfx[lpr_fxii][0] + (r + r / ((1 + .1e-9) - c)) * (lprfx[lpr_fxii][0] - lprfx[lpr_fxii][1])) * c,\n\tlprfx[lpr_fxii][1] += (a - lprfx[lpr_fxii][1] + (r + r / ((1 + .1e-9) - c)) * (lprfx[lpr_fxii][1] - lprfx[lpr_fxii][2])) * c,\n\tlprfx[lpr_fxii][2] += (lprfx[lpr_fxii][1] - lprfx[lpr_fxii][2]) * c,\n\tlprfx[lpr_fxii][3] += (lprfx[lpr_fxii][2] - lprfx[lpr_fxii][3]) * c,\n\tlprfx[lpr_fxii][3]\n),\n\n[(\n\nM=lr=>(\n\nma=ms(s(['ACFHMO','7ACHJM'],17),(r/8192^r/131072)%6|0,1)*(r&12288?1:(1+(r>>12&3^r>>15&1))),\nmb=ms('FFCE8AFF',16),\nmc=ms('7ACFHJMO',s([9,10,11,12],(r&16384?14:15))),\n\na1=lpr(sin((c1=ms(s(['ACFHM','ACFHM','57ACE','7ACEH','8ACEJ','8ACEJ','57ACE','7ACEH'],16),0))*PI/128+sin(c1*PI/(lr?127:129))+saw(c1/2,8)+saw(c1*4,.5)+saw(c1/(lr?1.99:2.01),8))*random(),.15,.1),\n\na2=sin((ma^r>>(lr?12:10))*PI/128+sin(ma*PI/(s([19,24,16],14))+sin(ma*PI/s([96,18,64],13))))*cos(r%8192*PI/16384)**3*s('1  11 11  1 ',13),\n\na3=sin((ma>>s([0,lr?2:1,3,lr?3:2,4]))*PI/2**s([5,8,6,2],12))*cos(r%8192*PI/16384)**3*s((r&32768?'1  1 1 1':' 11  11  1  11  '),(r&24576?13:12)),\n\nb1=(saw(mb/16)+saw(mb/8)+saw(mb/(lr?7.99:8.01))+saw(mb/(lr?7.98:8.02)))+saw(1/(mb%(lr?1024:2048))*(r>>8&2047^r>>12&4095)*(lr?125:100)),\n\nb2=(\np1=mb-mb%(8*(1+(r>>(s([11,12,14,12,11,12]))&15^r>>15&7))),\nsin((p1|p1*((r>>(lr?13:12)&3^r*s([1,1.5,1.25],14)>>(lr?14:15)&1)))*PI/512)**s([1,3,9]))*s((r&49152?'11 1 1 1':'11 ')),\n\ns1=saw(mc&r>>s([8,9,7,4,5,6,8,6],14)),\n\ns2=sin((p>>s([1,3,5,2,0,4,2,6],12))*r/2**(14+(r>>16&3^r>>17&1)))*s('  11   11',12),\n\nd=(\np1='k k s  r rk s  r',\np2='k s r k r s k r ',\np3='k',\nds=s(s([p1,p1,p2,p1,p1,p2,p2,s([p2,p2,p2,p3],14)],15),12),\nud=cos(r%4096*PI/8192),\nds=='k'?tanh(sin(1/cbrt(r%4096)*4096**.8)/(r%4096)*2048)*ud**.5*8:\nds=='r'?(t*(441/480)&1)*sin((t>>1)|(t>>1)^4|t*(lr?2:4))*ud**5*9:\nds=='s'?(sin(t*(lr?1.01:1)|t>>1)*3*sin(r*PI/4096))+sin(cbrt(r%4096)*14**.9)*ud*8.5:0),\n\nsc=ds=='k'?sin(r%4096*PI/8192)**5:1,\n\nh=cl((((t*(441/480)&1)-.5)*sin(t/(lr?1.1:1))*random()/(r%8192)*1500)*cos(r%8192*PI/16384)**9*3,-1,1),\n\ntanh(((dly(a1*32+a2*10+a3*12+s1*5+s2*3,rh[lr],lr?.6:.5,x=>tanh(bpf(x,.01,.8)/160)*80)*1.1+a1/2+s1*1.4+b1*3+b2*6)*2*sc+d*4+h*20)/64)*1.3\n\n))(0),M(1)]" },
+    12: { mode: "float", rate: 44100, gain: 1.0, code: "sr=48000,((t)=>{let Z=globalThis._F;if(!Z||Z.J!==261137161){let l=max,j=min,am=floor,aN=abs,bh=sin,bi=tanh,aO=imul,bp=\"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-./:;<=>?@[]^_{|}~ '`\",ba=bp.slice(0,90),bQ=\"+udZ35l'q*!X=*_T T(zd,I&~r2T@H:1;HJwDr<7k'2psO$nq*fNs-cKQ%+_Zt;gCpd8)z?=.?I*/x83|%}v.w{n=[-Ys>!5']V*6S6`2.taXzz$<Tc]x8 NCrt|?=QaYQ!d:n[BCi)R]Oog^E$rY_tACD  s>g'l]T[4x,YxD|l(=~v,&l!uIo|QX~gm6_t}1[u(*=FiR4^;NIrhO}A;j|D2 _Is;HP2d3TTY^cVrP&#aj%z5oK 3xdkI+29B$M{3vTshlb)zVG`Y^kM-Q+cRi}dcf k9N3R@ow&z0x9C}hD4uZ]bZ-#!w@#1Cx&NX6<M6 -+GX>=pa|p8`OPtw:x>,{;iikJ~|(s( s^~@v<+?P+2]B^OE5%}Ky1o!'xc00pT!&d>*xocKf>KJe6G *QPn{Fg7J2#T):,2$%I;qvbc~#s?#a^|vxH nEp,}SEE3RWpKwFIsMF'5G@`eP|uBz&tJgZX&h3!T6}1s:&R Xg;;'U;Kj4cqVmI)/aD,[GEA02Xh>yUuL5_5L;jw7,5 o%$Q{}>r}(/[M[toozZI`o^t-uIP5ivaAv$Y|uoCNn[OWxo4dH#8enKa^v]}seqIHCNu)S[=re#&A&]Ohe- 9'^-DFEdt6s9,,(geEq+q~`FS]?)'0E0rHs)eCf?/5vLXcsHV!; Z+bq?%Qa$gI=9nXI!j$UG)J?`|@FKsl)m Y)|f&:)!;Gh6bzO{(Qn*.i2e1ZSb.H6X%7YcZx${UdkOb|&a(OXLI A Kha*GP)$^ #<ZmO^;|1Pe2Nnf1]R&la/$&0?J?d-G9 VJFyq{mAPftBYY2=K,2#fJUg=3}:LZ(4j2;a:rGK:s&Fs9(n8rtrm09p;TDjxABNTu(_fj3P|U<LbZe?),->c^`{fG$BWjcz+[1p1Ur=U%@3r*UT t||tNiMYFlK:u}?[$2Nx5D(1{QF%1}m[q[>m.n7~b&?$Bf5K645WcEL6<fbo|Ni%3OQCBj9$UI!1$2u$E'xk>I*01;{pFEWS'?r{* UAy)%r7Zg:drCH#USQ sEVr+gyZZ8qxb5SRg7'Up'hXUfaj9YtNuDR'Y9{`Rg&O750;T<p>fR!d{~kuZ}]#IR`6[l|'K[00L`I80%C.jG1)%X%-wh+o{22tQ]=ME@<W/r)A/6w@1x#uD4i`||DHCll7-$}W`(eQdx{FyM^$6B3pu?y}N3I/,9;1jY*cR9NdC{DK,fe0L=|v1NXH76&0~.F~32f):tE_Vv/*-HA3J_aor=N,c%5(k]n<rug:B3dG4W=duI0TvLUth]]D?Y}p'T]+0^a`a_u*B*;d:/iu]D(vP=/0]SoRyT[<kD62e@.th%jk6T3&Y?2PsVNA56n+^Ph!b9%#:5`91ocr.srS'+Q>8^;n!G;hijk@K'pN[l9@;- ##O4+q-qral?uTsj{`0)3(2!'!|K/^C58J`5KZ>v2/S@n`SyCDOZ5Kkvi-iq:|D|C%2JQ^?enbL1<JlhkqY[@^y:t4aecy(|3gJ~m$2^Qau -IL^k%gLoB>F5}Wc,1Bv9Lj_Y|*563M& O%u:6P[Lq{C^u>)~!:X#2r.:-|lQTk<Pu~M2/ldP7sSIAH0]iWm~ A0JDWJ47].o1,>*qD;;]}_?qH58i__4a$VItyx[Xy%j-QD1D2/cI6UREdzH)j61X|#bklIX,iyRC)8;LdA4];r^}]dwvwl#a@=S|VVO*E5|FV ;Tj-LY5x>4ow@88pB5&MHh2s% HSJ*5J%%%`!PgQ_s%QKTAia9kYM8u$6r@>nYh,ISc2czXt*R(/Z(XTcO~R#qtT`JU5 4MomYjuls1K~?!l]O,q@9DU^t,5;&$tNSJ-,?C)3aH~K?_uP!4|S4qU~dY8KN7J^utm+'g__vaDzK(:%?DKTW([fC&Q}4`&GdhZcY9M5qB=n}zYq!a&2U,nfn#US gCf}Brf qk,&|K@4[vQB)SvI?.{e{~`+6,_l_ktwEYr|[JfazM.8%qXB5$ujP8ks<c>,@qd]v8b/PgyRI*g]ANHdr,(K1qT@}6iAz@,=xn.!m#!h2LGMA}+0~KdTU.m!IYP~Z-Nv@q;QuK>g7}XQvX72e8gYLoI1Qki8#NN)TKBw<(L(Da 56+aw|[RXTMw1=g6foJP3YOR]umcc uA)}^;u6AlDbVUfj=}4Q]md|<@4r({*2vU6zy@8-xr'UwRsk)91l:jO;f4(Z2iP0Aw&$xVPTlI<X=Ox(FGaR9j9IslEoS(1&&j]mzAt5oUmnI*1nFSIxev'n=u6LZIY~<'X9N/~(&mC5a9BC2N3DXZ=c=|]wUJ<[t{2i_r+W1]2@x(b+C|H?OWOF%.lXmO58OZ&#a+WO^XskY-Ur-2v|lWe:01N-]e{g,?^-N/;~.bK7lB<T;u|87Q8I1;Oe,BY:fj-*`Ck<H+JvTy|.O8X?=>n6Sc>3/5rAM,[3=:Zj-DM}$-9e.jw3jBEj&.W^^L*2>;r/al!b,i<h?0Di#`Urh9^MS@@v:Zr2c2M<1!B)kW+{g(h|~m:]X]bnEeREu./<BKk X w|MKIDnF3Vt.&@a%5V8#d8k$4yiCYl+^v5$b7'iac7wdA%7/&0{=Ti*0vC)[L2qPKr:IMNh8i<~I[vYI @&yo.3.Fmal#=342LC_bI?~++Wg8^5}3XGIFY1 @<KL);'u/X6{t9;g=Jy@1;)wJX$>b9xX/0}j(>jc&\",ab=0,aq=6956883693,bS=0,bs=O=>l(0,bp.indexOf(bQ[bS++])),bC=o=>{let q=am(aq*o/65536),al=ab<q;al?aq=q:(ab-=q,aq-=q);for(;aq<74805201;)aq*=93,ab=ab*93+bs();return+al};for(let f=5;f--;)ab=ab*93+bs();let aU=a7=>{a7=l(-12,j(12,a7));let n=1-a7/1024,d=10;for(;d--;)n*=n;return 1/(1+n)},bq=[],s=(z,i)=>aO(z+aO(i+1,-1640531535),668265263)^i,bt=(a_,at,aH,bz,b3)=>{let V=new Uint16Array(1<<22).fill(32768),an=new Uint8Array(1<<22),as=a_*2+at+1,R=[],$=[],bl=aH.map(q=>new Float64Array(q*as).fill(.2)),bb=[],I=[];return{o:O=>{V.fill(32768);an.fill(0)},q:(bU,W,ay)=>{let f=0,q=0,d,u,t,k,y,p;I=ay;for(d=0;d<a_;d++){t=V[R[d]=aO(bU[d],-1640531535)>>>10];$[f++]=bq[t>>4];$[f++]=an[R[d]]?(t-32768)/32768:0}for(d=0;d<at;d++)$[f++]=W[d];$[f]=.3;for(u=0;u<aH.length;u++){k=bl[u];y=ay[u]*as;p=0;for(d=0;d<as;d++)p+=k[y+d]*$[d];bb[u]=p=l(-12,j(12,p));q+=p}return l(16,j(65520,am(aU(q/aH.length)*65536)))},z:i=>{let u,d,y,k,n,t,x;for(u=0;u<aH.length;u++){n=(i-aU(bb[u]))*b3;k=bl[u];y=I[u]*as;for(d=0;d<as;d++)k[y+d]+=n*$[d]}for(d=0;d<a_;d++){t=V[R[d]];x=1/(an[R[d]]+1.5);x=x<1/bz?1/bz:x;V[R[d]]=t+(i*65535-t)*x;an[R[d]]<255&&an[R[d]]++}}}};{let r,z,i,aX,d;for(r=0;r<4096;r++){z=-12;i=12;for(d=30;d--;)aU(aX=(z+i)/2)<(r+.5)/4096?z=aX:i=aX;bq[r]=z}}let br=bt(6,0,[256],10,.015),bT=(w,cc)=>{let y=\"\",c=0,f,D,d,i,V={},o=-1,P=0,m,n,B;for(f=0;f<w;f++){D=1;m=o<0?-1:y.charCodeAt(o);for(d=8;d--;){n=m>=0&&(m|256)>>d+1==D;i=bC(br.q([s(cc,D),s(c&255|512,D),s(c&65535|1<<20,D),s(c&16777215|1<<26,D),s(c,D+256),n?(m>>d&1)+j(P,15)*2+2:0],[],[D]));br.z(i);D=D*2+i}i=D&255;y+=String.fromCharCode(i);c=c<<8|i;m>=0&&(m==i?(P++,o++):(P=0,o=-1));B=y.slice(-6);o<0&&(o=V[B]??-1,P=0);V[B]=y.length}return y};let aT=bt(12,0,[4,256],120,.01),bR=(H,T,cq)=>{let y=new Uint8Array(H),ar=T[0]/8,aV=T[1]/4,aR=1-T[2]/128,be=(1<<T[5])-1,aE=-T[6]/45,aD=T[7]/40,p=ar,N=0,k=0,B=0,v=0,S=512,ap=new Float64Array(S*2),bk=new Float64Array(S),m=0,aI=.001,f,d,i,ac,az,aL,bB,ax,X,u,o,t,n;aT.o();for(f=0;f<H;f++){X=0;for(d=0;d<S;d++)X+=bk[d]*ap[m+d];X=l(-128,j(127,X));ac=aD*N+aE*k;az=(X-ac)/l(p,1);aL=l(-24,j(24,am(az*3+.5)))+24;bB=l(-40,j(40,am((X-ac)/2+.5)))+40;for(ax=0,t=1;ax<15&&p>=t;)t*=1.4142135623730951,ax++;i=bC(aT.q([s(2,v&3),s(3,v&7),s(4,v&15),s(6,v&63),s(8,v&255),s(12,v&4095),s(16,v&65535),s(24,v&16777215),s(100,aL|(v&1)<<8),s(101,aL|(v&7)<<8|ax<<16),s(102,bB|(v&3)<<8|ax<<16),s(103,aL|(v&63)<<8)],[],[v&3,v&255]));aT.z(i);y[f]=i;v=v<<1|i;B=(B*2|i)&15;p=j(127,l(ar,(B&be)%be?p*aR:p*(1+T[4]/32)+aV));o=l(-128,j(127,aD*N+aE*k+(i?p:-p)));u=.05*(o-X)/(aI>.001?aI:.001);for(d=0;d<S;d++)bk[d]+=u*ap[m+d];t=ap[m+S-1];aI-=t*t;m=m?m-1:S-1;ap[m]=ap[m+S]=o;aI+=o*o;k=N;N=o}return y};let bj=bT(8845,1);let aP=1,az=0,h=O=>ba.indexOf(bj[az++]),A=O=>h()*90+h(),ao=O=>A()*90+h(),cn=O=>{let k=h();return k==89?A():k},a4=A(),C=h(),cd=h(),aF=A(),bJ=A(),cp=0,b6=[...Array(a4)].map(A),bn=[...Array(C)].map(O=>h()/32-1),bP=[...Array(C)].map(h),b5=A(),U={},a1=O=>{let t=h(),n=[];t=t&64?t|128:t;if(t&1){let w=h(),q=h(),cb=h(),b4=h(),b2=h();for(;w--;)n.push([A(),h()]);n.d=q;n.ab=cb;n._=b4;n.Z=b2;n.R=t}return n};for(let f=0;f<b5;f++){let bZ=h(),cj=h(),bO=ao(),H=ao(),bD=ao(),a2=ao(),bW=A(),b$=h(),by=h(),aG=h(),bV=a1(),b7=a1(),b_=a1();aG=aG<65?aG/32-1:NaN;let au=new Float32Array(H+4);if(by&16){let z=0;for(let r=0;r<H;r++){z=(z+h())%90;au[r]=(z*255/89-128)/128}}else{let J=[h(),h(),h(),h(),h(),h(),h(),h()],ar=J[0]/8,aV=J[1]/4,aR=1-J[2]/128,aM=1/(1+J[3]/4),bX=1+J[4]/32,bd=(1<<J[5])-1,aE=-J[6]/45,aD=J[7]/40,bI=bR(H,J),N=0,k=0,p=ar,B=0,al=0;let aC=[],bv=45;for(let f=0;f<=ceil(H/128);f++)bv+=h()-45,aC.push(2**(bv/8-2)/16);for(let r=0;r<H;r++){let i=bI[r];B=(B*2|i)&15;p=j(127,l(ar,(B&bd)%bd?p*aR:p*bX+aV));let o=l(-128,j(127,aD*N+aE*k+(i?p:-p)));k=N;N=o;al+=(N-al)*aM;au[r]=al*(aC[r>>7]+(aC[(r>>7)+1]-aC[r>>7])*(r&127)/128)/128}}if(a2>2)for(let d=0;d<4;d++)au[H+d]=au[bD+d%a2];U[bZ]={q:au,y:H,F:bO,o:bD,P:a2,v:cj,e:bW,K:b$&3,M:by&1,p:aG,w:bV,W:b7,Y:b_}}h();h();let aY=A(),bM=[...Array(aY)].map(A),bL=[...Array(6)].map(ao),m=[],bA=az;for(let d of bL)m.push(bA),bA+=d;let G=d=>ba.indexOf(bj[m[d]++]),bf=[],bc=[0,0,-1,0,0];for(let f=0;f<aY;f++){let av=bM[f],ac=av*C*aP,ah=[];for(;ah.length<ac;){let aS=G(0);if(aS<54){let b9=j(ac-ah.length,aS+1);for(;b9--;)ah.push(bc)}else{let ae=aS-54,w=0,k;if(ae&1){let a=G(1);w=a==88?254:a==87?253:a==86?252:a==89?86+G(1):a}ah.push([w,ae&2?ae&16?-G(2):G(2):0,ae&4?G(3):-1,ae&8?G(4):0,ae&8?(k=G(5))==89?G(5)*90+G(5):k:0])}}ah.o=av;bf.push(ah)}let co,cl=(t,o)=>bh(o*.09817477),ce=a=>{if(a.n){if(a.t>0){a.e=l(0,a.e-a.t);if(!a.e)a.f=0}else a.f=0}},ci=(a,aQ=0,a6=0,cg=0)=>{if(!a.f||!a.d||a.e<=0){a.f=a.u=a.l=a.m=0;return}let q=a.d,aJ=l(0,a.g+aQ+a6);a.Q=q.F/48000*2**((aJ-48)/12);let ck=l(0,j(64,a.a+cg));a.u=ck*(a.G??64)*64*a.e*bJ*b1;a.b=l(-1,j(1,a.h||0));a.l=a.u*cos((a.b+1)*.7853982);a.m=a.u*bh((a.b+1)*.7853982)},aB=[...Array(C)].map((O,f)=>({b:bn[f]||0,h:bn[f]||0,e:32768,G:bP[f]??64,i:0,j:0,l:0,m:0,k:1,X:f})),aA=new Float32Array(65536),aa=0,cm=0,af=.8,bG=0,a8=0,bH=0,a9=0,a5=0,b1=2.4/(64*64*64*32768*128*l(1.5,C*.32)**.5),bK=c=>{c.n=1;c.t=c.d?c.d.e||1024:1024},bN=c=>{if(c.d){c.c=0;c.x=-1;c.e=32768;c.n=0;c.f=1;c.k=1;c.ac=c.ad=0}},cf=(c,w,F,a,e,g)=>{let L=U[aN(F)]||c.d;if(!L)return;c.r=w-1;if((e==3||e==5)&&c.f&&c.d){if(F>0){c.x=-1;c.n=0;c.e=32768;if(a<0)c.a=L.v}if(a>=0)c.a=j(64,a);return}c.d=L;c.K=w;c.f=1;c.e=32768;c.n=0;c.x=-1;c.t=L.e||(L.w&&L.w.R&1?0:1024);c.a=a>=0?j(64,a):(F>0||c.a==null||!c.a)?L.v:c.a;c.h=isNaN(L.p)?c.h||0:L.p;c.b=c.h;c.k=1;c.g=c.r;c.c=0;if((c.C||0)<4)c.s=0;if((c.T||0)<4)c.S=0;c.i=c.j=0};function*bY(){for(;;){for(let c of aB)c.f=c.l=c.m=c.i=c.j=c.D=c.n=0;let ag=0,aZ=0;for(;ag<a4;){let a$=b6[ag];if(a$>=aY||a$==null){ag++;continue}let aJ=bf[a$]||[],av=aJ.o||64;for(let a3=aZ;a3<av;a3++){aZ=0;let aW=0,bm=0,bu=0,at=ag+1,bg=[];for(let c=0;c<C*aP;c++){let K=aJ[c*av+a3]||bc;bg.push(K);let w=K[0],F=K[1],a=K[2],e=K[3],g=K[4],b=aB[c%C];if(e==2&&g)b.L=g;else if(e==3&&g)b.N=g*.0625;else if(e==4||e==21){if(g&15)b.A=g&15;if(g>>4)b.B=g>>4;b.U=e==21?.25:1}else if((e==5||e==6||e==10)&&g)b.V=g;else if(e==14){let W=g>>4,M=g&15;if(W==1&&M)b.I=M;else if(W==2&&M)b.H=M;else if(W==4){b.C=M;if(M<4)b.s=0}else if(W==7){b.T=M;if(M<4)b.S=0}else if(W==14)bu=M;}if(e==14&&(g>>4)==1)b.g+=(g&15||b.I||0)*.0625;else if(e==14&&(g>>4)==2)b.g-=(g&15||b.H||0)*.0625;if(w==252)b.f=b.l=b.m=b.D=0;else if(w==253||w==254){bK(b);}else if(w>0){cf(b,w,F,a,e,g)}else{if(F&&U[F]){b.d=U[F];if(a<0)b.a=U[F].v;if(!isNaN(U[F].p))b.b=b.h=U[F].p}if(a>=0)b.a=j(64,a)}if(e==12)b.a=j(64,g);else if(e==11){at=j(a4-1,g);aW=1}else if(e==13){aW=1;bm=g}}for(let Y=0;Y<cd*(bu+1);Y++){for(let c=0;c<C*aP;c++){let b=aB[c%C],K=bg[c],e=K[3],g=K[4];let ay=g||b.V||0,ak=ay>>4,ad=ay&15,bx=(e==5||e==6||e==10)&&(ak==15&&ad||ad==15&&ak),aK=g||(e==1?b.$:b.L)||0,bw=(e==1||e==2)&&aK>223;if(!Y){if(bw){let z=aK&15;b.g+=(e==1?1:-1)*(aK>239?z:z*.25)*.0625}if(bx){if(ak==15)b.a=l(0,b.a-ad);else if(ad==15)b.a=j(64,b.a+ak)}if(e==16){let aw=g||b.O||0,aj=aw>>4,ai=aw&15;if(aj==15)b.b=j(1,b.b+(ai||0)/64);else if(ai==15)b.b=l(-1,b.b-(aj||0)/64);b.h=b.b}}if(Y){if(e==20&&g<32)aF=g<16?l(32,aF-g):j(255,aF+g-16);if((e==1||e==2)&&!bw)b.g+=(e==1?1:-1)*aK*.0625;else if(e==3||e==5){let q=b.N||0;b.g=b.g<b.r?j(b.r,b.g+q):l(b.r,b.g-q)}if(b.B)b.s=(b.s+b.B)&63;if((e==5||e==6||e==10)&&!bx){if(ak)b.a=j(64,b.a+ak);else if(ad)b.a=l(0,b.a-ad)}if(e==17){let x=g||b.aa||0,bE=x&15,Q=x>>4;if(bE&&!(Y%bE)&&b.d){bN(b);let k=b.a;b.a=l(0,j(64,Q<6?k-[0,1,2,4,8,16][Q]:Q==6?k*2/3|0:Q==7?k>>1:Q<9?k:Q<14?k+[1,2,4,8,16][Q-9]:Q==14?k*3/2|0:k*2))}}if(e==16){let aw=g||b.O||0,aj=aw>>4,ai=aw&15;if(aj&&aj!=15)b.b=j(1,b.b+aj/64);else if(ai&&ai!=15)b.b=l(-1,b.b-ai/64);b.h=b.b}}if(c<C){let aQ=e==0&&g?(Y%3==1?g>>4:Y%3==2?g&15:0):0,a6=b.A?cl(b.C||0,b.s||0)*b.A*(b.U||1)*.0625:0,ch=0;ce(b);if(!b.f)b.l=b.m=0;else ci(b,aQ,a6,ch)}}a5+=sr*2.5/aF;let bF=am(a5);a5-=bF;for(let q=0;q<bF;q++){let I=0,_=0;for(let c=0;c<C;c++){let b=aB[c];let a=b;if(a.d&&(a.f||a.i>.0001||a.j>.0001)){a.i+=(a.l-a.i)*.02;a.j+=(a.m-a.j)*.02;let m=a.d,o=m.q,f=a.c|0,aM=f<m.y?o[f]+(o[f+1]-o[f])*(a.c-f):0;I+=aM*a.i;_+=aM*a.j;a.c+=a.Q*a.k;let x=m.o,P=m.P,b8=m.M;if(P>2){let n=x+P;if(b8){if(a.k>0&&a.c>=n){a.c=n-(a.c-n);a.k=-1}else if(a.k<0&&a.c<x){a.c=x+(x-a.c);a.k=1}}else if(a.c>=n)a.c=x+(a.c-x)%P}else if(a.c>=m.y)a.f=a.i=a.j=a.l=a.m=0}}a8=I-bG+.995*a8;bG=I;I=a8;a9=_-bH+.995*a9;bH=_;_=a9;let a0=l(aN(I),aN(_));if(a0>af)af=a0;else af+=(a0-af)*.0001;let bo=af>.92?.92/af:1;aA[aa++&65535]=bi(I*bo);aA[aa++&65535]=bi(_*bo);if(!(++cm&511))yield}}if(aW){aZ=bm;ag=at-1;break}}ag++}}}let b0=bY();Z=t=>{let ca=(t+2048)*2;if(t*2>aa||t*2<aa-65536)aa=t*2;for(;aa<ca;)b0.next();let f=t*2&65535;return[aA[f]||0,aA[f+1]||0]};Z.J=261137161;globalThis._F=Z}return Z(t)})(t)" },
+    13: { mode: "float", rate: 44100, gain: 1.0, code: "sr=48000,((t)=>{let X=globalThis._F;if(!X||X.T!==1696556471){let n=max,m=min,am=floor,aN=abs,bm=sin,bn=tanh,aP=imul,bt=\"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-./:;<=>?@[]^_{|}~ '`\",bg=bt.slice(0,90),bX=\";;C5.!cnq!Mc8l[*?8jV:38A{VE-hibSV=|sNJ+>A:ZsNQ&k.iq{5hkukF|v>,3Jm['gtRP H xe{Yzc/(XA?Aq;c;AEM'jKs@]>wZ>:]^&8/g46SG9nSw7djEXPf]e0x2Szi+ZvabxA.) aCbbCf+nFhlNX(p|M|LCp5=V$?O_B{/fP.0YH(#tij^~4iOpf5?I*xS,hq8-(bC$RCwjw9&dC(C^y(y|,VZs&w6(@Dp/oi2y3=Mr>~*wZ6{qMf;&M{e:hMDo}cS]e<Sd`/@9WL<;jhj!f%+c-`X?ije{BUi,X/-A,n=_cXTSVhSk9:FT_4q|hn*kHNKleFo2mWO{WB:oto#ZoCI2OW$-hA@,H2`5(AeCBr%q62qJ'Zy<_cTpZ}y-/8K*,,CE5#bzmzkuN^P31YMlA~5m-PP{&5^T!t^=N7ZP$5R~z/}VkGtiI2@x5b=~f>Q)-E2ZrCP70,R38=UG1mJ'6@AOJ5Zu;AzdZ4-2= EA0Y!{z7V5r6EI;:+4V]LmKIJOz7:a[:l1<To^Jax]5gXeS4T<^_>tvna_$m,Sz17:e9L0VIaE;#+I:f9dD;!&ezx1G43NG4dDvc|@!{6Oc{Y/)XP-ze[<uqhF2[`qU;2qp_FHZ}Aa0goXL5IbLdSC75BEb[/!qsoPDU9%_=] *6|&0FN]TLL~I5i$J5i^EKyE|mLSE7qlhMx}m5!CZU)J'%_P0Flr<>p'9-QZ$|!/7(djrc?=wbMMZ[=T#>)jJ.M09YgT#9*o|X75msr:dl'Wa8k&D[W4<qsE:ezlQ|Fl%lS<O?u7o*7n.v3[(m7O70'j_xdtqGDP9UkO#b;Yd3?_rh2v_r>7[Pxa&htw5N<L:K7B?MZIJ~NQa-}gA5Zr+s!FBqw.##U7-z60y8xSrH22&?}`50nEaE0evEZ*^T/I[Jd,g7K*EF+fw0+OdoLb7sn6da)+?Em<|l|Nv0:Gb.3U9PggZUeQx }{j%1n}yEbxK'f0+EjS)|*MU-)Y.l~P1bv2CdGQ>En}hwbIe==4WhH+,fU1,BQ;o1HOdVB_xlL5cWp{t|h_LO{Jv&QY.tbxB#X7o`6e(!9.yb^~h^AXJ+gRg;Nw9BiQtKv=toFVOAB(iBz+>P^~#+(1j*.#dX#cTfBE}DWptC~Q$`mQA'm-CqBw)0QO~<)7RS4>qwNo#Ljw_KKa20$EEuI5GC|92]S&#,Rt0-~u4RSt+]Dd3i1YGj+xI>%pE<X1po|;sbcHNVBR(Q}z>~ ^r1:%R:DXcd(gRFj=b&d 8EQI* Y*b8KV%}DtEGVMa9ziPnb^caX;CTDquO/yuiFy#WQbvpD2H{k|NO}m.PqB0)1>0:@tJRN, D]/w*SK1q.KBKb[:?+jJO-}fm]9ouZsor AgHjohTn4;R`'K7d:BiH[RuT8|)Ux?l3lxEz0.<}td=R$sE5nB*@H4=yHt(2Md}]8_/][v7'x[vUN?RU{O+Sj+dQA:EF5)y4Nho!Y_b+6ZP)ytljA5 (|4xi{A(yb(B(NT9/W$o&[$tuN+4Tz{Fqjy%7|cdvKm/K{Tj/Nz_=MuFqY;Ag>x$==703/FlGb2&tF=!]ICOsryTM!7aCH7,VIgXJ.1t_9Z4?Q#w||/g>t`^.CzL9=I|O8KMv*=<*qDS+;]>Im;hxUwgRQ=zw:`,5GLPYk0-H*IHC<(.tyZCLU'Ud/[YHB<4yIKsa;L4@d~+u;#9oy0'TR2(_a9KJ'k`8@>DYixq.aHr$#+KehlaC{|WioySW9^|}vWEbiimHa4fY*l!SOhqi{v?QbAO3Px<u%6{f*=}H,Wmk8K>8m+9[M7w?}~#J-Vr?AsP~*hC?l2O<~t/@$tY|$9q/~k#|)z 8C|kr%?2<Tolz_|uzeWtdK(s,ba|C:y/M9i)08?nhNW!~VVI)HX$Abzqr~*u2DH#%dWJuNTj3v^Fw$cbnp;;q%[Q{NS&xLE5QLIdnyTGc@y,?~]4xrnwV{ca{S:QoTK8uu-I_?R<FNn,XipQn'r<`XNV~LJYA(0~dA(3^k r._w;jYm]a<E{(V,Ydi;ACXg=(s`X0}gNe%Og`YNZ/w03Tsc,Zg5K9E,G)2yTR]7B)#_kT)9jQA[Wje56Szl.=~j^@j-uJK)lJrT;+LkAiHbq,Sj.ZT_a: WCu_7hS^2u-mp#|:.nFK%}E0Xqo;1'x=eJIu#zT][$wajo@]T SD]OvHYqs-e&M&8#2?o)=zM0eQauQ@$0^^wcb?FpSGV>|']<:Ew,(aFI-Nq.{-)y!TPYYA!= %2]Z?Iy$6W.3_=htL,c)*ELXrm77sY3Wl17Ese?CR=6lyb!*li8xl`l]eDm-:.]R~~)UE)VBb(O+m1ZbDc)q=apqalD'wYxHm6@+q-*2gwA-[5ME+0q|Y#o=JtbGkArf_k;?(l;qGMuaA.|z]+8.NotWufEA6)Pb9|$Uy!k]PAul'N&BI-8B44TeJ8*Ymz,X3&pl G8bnT=;<O8(-qE!jiaCCrN~OT>#)yV9o9OYyB`e`W}Jz0.V}$}_2il&l%SqsTJ56KBI<8mcOURogu(uUnY17+Lggkoh#u^^6N62 /'%~Dg#+dj'/'ZL<nhF|T!|NQ6J=6#5PJ)VZ9T4nG=AS/L,Pzda<>I|N:cLv/[Dq)'k3WafwD(E2}c]'j@Op:&n1-9Mjxro?Qp@%gW!gK_/q2XwPzGIatk57^!iv=<fV]>Yrbd_|ZrhFoZ:[/O87n2)v+]vM-=a4~[V#GHhv(?t`KWzbF+yYbYe<;?EN{v`b4uKHgM.MPyL3/Qt^/d$_J2lWk13^7(B02&)kj/=R;.h^Np>mYbsPsDa$cQs$g p7dA#Rc(,K~`bvn[37,u])Gn[32_kFZOb1_Bw^hJ`2t^I]]y&e}m*fi4c2|>M;N2d'f+6*$h(/2K$4{rx8oB8h!Wt;Xis (/tbK!r<e0R?gqlDWaV#O l[L%9udcqYB=Rj+h72Yt53Z;Ns0X-a fhAY4IzFRvCHs3{A|#A-41+E(!$OqH=HSy#ra_+TRpL@vQ6X/buQ_yiX337<F^%Q3(;n97vcy7>H$UkD+Us=a,z4XU/7$NgEsl.!q5fNV/BP%!J3'4FR_9aN8}mm`!{kL0'0KKQy4Z1YW?<`Nl%^@6l<VKgBs`k+O6WXyLvSA59V[ORlLF4zQ*iS##&jE=Pu'4[hfKt_v[)!d[SrzI9 lZai 7&6w9u99(_S|U2g@1fI2Fyx8vlZ4i]k#d-yZ{w>tKw|*?i`+t/~w9O0kj'hok>v}&8h-;K_x1_)*Viu_)f($6k?7Y/8bKP8/1q2.J7Vc=ti5p_|[0[K83^AR+,32Z;8`l^4A8-,Ul+]`sV3=W%D&j@9(LCx1b/{?I`0%|:ZDIP<P2&CVJ=G#vCbcdP qN)>zH5Lp* W{Z/ GmodbISK5Pu1e,W}|`1kM4;g&Uc+rJ-Ks1S~7;J=m(&'&-y#dYIAYxAWe~F<~x=rv,w=E)-`ySCVFaRr`a+N%oHsQ;>[qtAUS+zO*OX2g96}.@D,0lB]{<CKL#+FrwtA$n?+!F`}FYIgtb*o=0u?c*eGR?h461B.+U:MjSly7l.m%ACLS8ah{ieG`=6oVi~wO5wi~T5ZhOKfV(&[[G;9nr*#.}AAi1Bpl4M8(x(F%5VsPbqZUe!<FVVXjgEOitKwq_S~K)sT%3rQ2O&-NGjaWDw^GqVHj.4Z(&-R:}`OShVUfh0-Nw6V8!dQ9DiJUA`E5V^h03l[!2ax Q_nur=<Q==^FjFE>vc,|)S>Upq`tfIRT}jcHMX3IF7n(Fq8$L#poB9[$;Ebr%?g4w9pa&n g9[9YMs>c>fj9tPBY7?(siw=.g5<z[h%|wT9)!J2)l*2-dVE4an~e<o$q^)UC|:-+]mi[eiToU8YQy6N[q,wPh37a=%2nAv2/Y|/+EgtZpEK32fIx&t]C-z8%P,xL:09Gs>];@Lx_D7YzAcuZ.P0[,|Lml}Y_;uG6rx@I5=P8A8hJUNU*Hq{.}mn55b.)xEG|3|+L:<m8E$,D=`Al%=@qZ_F/{5OS1cDPugu ;a7oJ5^}uVZCc]V'!oGC b<LpiLZ(~7W;Pi:`-Ek%qj2$FXR(U[k5sO?1y-)Pxv/T,u=z[Vq8.0=rOJOR$f=9kNAjFL2G0[+<S>Zey4 t)$#bCV7$-Uv>$3IMLjM8|(KSMo<6/3,?[&qK=^UVAxR^`]K!v'.D`chEbB4pB$64LGVg|{pxzQ]XQb:|x1 mLtUB5b_a1GCjm9hfD>U$njd;o:)b.x/g$ht7jEKqPcJj8HkuiFod160j$2OA591WQoAZBx(o1n/v%?`.Bogj>HsD|3[7y5s4]nkzurx-^l1Vfa1]@l13wznC*AX]Y,2|h@~bCp?{nm]g(V}<IzeOKwz@r'(acmUFMJ}j/%/w{0I=CBF)y1rG_efV([mIL.Q(H@95%%F'E 43nkpC'n}3mIN*TIM(l~c2VLG`7KL>S/FWvyjsN~dB*i9>V=`.d_C|(&Dp*YNK'OzE1aO=$]FEP>4e~%)@g:|Vm07JT`},/yvJkSDI|H;`P3xS$%*IgGTbj|ns:n7|E*fqH+KomB rE!:GB*U8CjJeT~3M7lhezLk_pF!~rBWv(Nfp|X;p*Tv!zDi=F=UJ,`u`kA;)A$ldfxp^6 A&zT?y:39B|*Fign$Pmuh8#CPOoHE`:eX$~jDY#=+u?WgJaywR{+AQy{|vtZmkyDUg[q%}yVL~,R.;49;k}DjzT@2+U,Tq:.43nt8)`;DqK[ nDajKfQ:8#8O3>?*RqS-w.u:e|m|tseGJJ{ ~9n4'n5HxKmKH8v@p7+=V FoSZIMGH-KXdb$[{C&VY6421pN5OKEz&Oxd6+ fT{c!N5*D98DYxb!`+i7@3P<gX1wz|)r^o!TI9-!Z^RB>4$|'uD&FW+2hf*J3}~eJQJ?fnoL*d+e0h4kr/mE^V4w1yo/MC0kL%xQYF~}1#K:z~_@?&h=qFH[`Dk*%L EOp~wZ8rXvDW$L[Sh`kU#_A.?P.^;W81R,b#H,R6W]((6ydd}. ua83y>GO3F{_zw_qpR,/(26h:5Hc^@.%[{/i}]^-(w3l2LEHGOUsu6@sAq56Hz7Q[xDKi@XzGKFms{YTlZvE+6.{SgkdVKOm=``7$,#&ZD}m2F}(Cp+F (]tfj9(~:ZRB#>(~2B|U(eJPIfmlB'doA^1onyOd%(coqtX}?! %W&#z;CwjD%0lex(C48|Tc3n:@$e5'+zk2 i0:xdeY5rCnyf\",aa=0,ar=6956883693,bZ=0,bw=K=>n(0,bt.indexOf(bX[bZ++])),bI=q=>{let j=am(ar*q/65536),al=aa<j;al?ar=j:(aa-=j,ar-=j);for(;ar<74805201;)ar*=93,aa=aa*93+bw();return+al};for(let f=5;f--;)aa=aa*93+bw();let aW=bd=>{bd=n(-12,m(12,bd));let d=1-bd/1024,e=10;for(;e--;)d*=d;return 1/(1+d)},bu=[],v=(y,k)=>aP(y+aP(k+1,-1640531535),668265263)^k,bx=(a2,au,af,bF,cb)=>{let aE=new Uint16Array(1<<22).fill(32768),an=new Uint8Array(1<<22),at=a2*2+au+1,R=[],Z=[],bp=af.map(j=>new Float64Array(j*at).fill(.2)),aO=[],I=[],ap=af.map(K=>1/af.length),aR=.5;return{r:K=>{aE.fill(32768);an.fill(0)},u:(b$,V,az)=>{let f=0,j=0,e,p,t,l,D,o;I=az;for(e=0;e<a2;e++){t=aE[R[e]=aP(b$[e],-1640531535)>>>10];Z[f++]=bu[t>>4];Z[f++]=an[R[e]]?(t-32768)/32768:0}for(e=0;e<au;e++)Z[f++]=V[e];Z[f]=.3;for(p=0;p<af.length;p++){l=bp[p];D=az[p]*at;o=0;for(e=0;e<at;e++)o+=l[D+e]*Z[e];aO[p]=o=n(-12,m(12,o));j+=ap[p]*o}aR=aW(j);return n(16,m(65520,am(aR*65536)))},G:k=>{let p,e,D,l,d,t,x;for(p=0;p<af.length;p++)ap[p]+=(k-aR)*.004*aO[p];for(p=0;p<af.length;p++){d=(k-aW(aO[p]))*cb;l=bp[p];D=I[p]*at;for(e=0;e<at;e++)l[D+e]+=d*Z[e]}for(e=0;e<a2;e++){t=aE[R[e]];x=1/(an[R[e]]+1.5);x=x<1/bF?1/bF:x;aE[R[e]]=t+(k*65535-t)*x;an[R[e]]<255&&an[R[e]]++}}}};{let s,y,k,a$,e;for(s=0;s<4096;s++){y=-12;k=12;for(e=30;e--;)aW(a$=(y+k)/2)<(s+.5)/4096?y=a$:k=a$;bu[s]=y}}let bv=bx(5,0,[256],100,.03),b_=(r,cj)=>{let D=\"\",c=0,f,C,e,k;for(f=0;f<r;f++){C=1;for(e=8;e--;){k=bI(bv.u([v(cj,C),v(c&255|512,C),v(c&65535|1<<20,C),v(c&16777215|1<<26,C),v(c,C+256)],[],[C]));bv.G(k);C=C*2+k}D+=String.fromCharCode(C&255);c=c<<8|C&255}return D};let aV=bx(12,0,[4,256],40,.03),bY=(H,T,cu)=>{let D=new Uint8Array(H),as=T[0]/8,aY=T[1]/4,aT=1-T[2]/128,bj=(1<<T[5])-1,aG=-T[6]/45,aF=T[7]/40,o=as,O=0,l=0,G=0,w=0,S=128,aq=new Float64Array(S*2),ap=new Float64Array(S),u=0,aI=.001,f,e,k,ab,aA,aL,bH,ay,W,p,q,t,d;aV.r();for(f=0;f<H;f++){W=0;for(e=0;e<S;e++)W+=ap[e]*aq[u+e];W=n(-128,m(127,W));ab=aF*O+aG*l;aA=(W-ab)/n(o,1);aL=n(-24,m(24,am(aA*3+.5)))+24;bH=n(-40,m(40,am((W-ab)/2+.5)))+40;for(ay=0,t=1;ay<15&&o>=t;)t*=1.4142135623730951,ay++;k=bI(aV.u([v(2,w&3),v(3,w&7),v(4,w&15),v(6,w&63),v(8,w&255),v(12,w&4095),v(16,w&65535),v(24,w&16777215),v(100,aL|(w&1)<<8),v(101,aL|(w&7)<<8|ay<<16),v(102,bH|(w&3)<<8|ay<<16),v(103,aL|(w&63)<<8)],[],[w&3,w&255]));aV.G(k);D[f]=k;w=w<<1|k;G=(G*2|k)&15;o=m(127,n(as,(G&bj)%bj?o*aT:o*(1+T[4]/32)+aY));q=n(-128,m(127,aF*O+aG*l+(k?o:-o)));p=.05*(q-W)/(aI>.001?aI:.001);for(e=0;e<S;e++)ap[e]+=p*aq[u+e];t=aq[u+S-1];aI-=t*t;u=u?u-1:S-1;aq[u]=aq[u+S]=q;aI+=q*q;l=O;O=q}return D};let bo=b_(7212,1);let aQ=1,aA=0,i=K=>bg.indexOf(bo[aA++]),A=K=>i()*90+i(),ao=K=>A()*90+i(),cs=K=>{let l=i();return l==89?A():l},a9=A(),B=i(),ba=i(),$=A(),bQ=A(),ct=0,ce=[...Array(a9)].map(A),br=[...Array(B)].map(K=>i()/32-1),bW=[...Array(B)].map(i),cd=A(),U={},a6=K=>{let t=i(),d=[];t=t&64?t|128:t;if(t&1){let r=i(),j=i(),ci=i(),cc=i(),ca=i();for(;r--;)d.push([A(),i()]);d.c=j;d.F=ci;d.D=cc;d.C=ca;d.q=t}return d};for(let f=0;f<cd;f++){let b5=i(),co=i(),bV=ao(),H=ao(),bJ=ao(),a7=ao(),b1=A(),b7=i(),bE=i(),aH=i(),b0=a6(),a3=a6(),b6=a6();aH=aH<65?aH/32-1:NaN;let av=new Float32Array(H+4);if(bE&16){let y=0;for(let s=0;s<H;s++){y=(y+i())%90;av[s]=(y*255/89-128)/128}}else{let J=[i(),i(),i(),i(),i(),i(),i(),i()],as=J[0]/8,aY=J[1]/4,aT=1-J[2]/128,aM=1/(1+J[3]/4),b3=1+J[4]/32,bi=(1<<J[5])-1,aG=-J[6]/45,aF=J[7]/40,bP=bY(H,J),O=0,l=0,o=as,G=0,al=0;let aD=[],bB=45;for(let f=0;f<=ceil(H/128);f++)bB+=i()-45,aD.push(2**(bB/8-2)/16);for(let s=0;s<H;s++){let k=bP[s];G=(G*2|k)&15;o=m(127,n(as,(G&bi)%bi?o*aT:o*b3+aY));let q=n(-128,m(127,aF*O+aG*l+(k?o:-o)));l=O;O=q;al+=(O-al)*aM;av[s]=al*(aD[s>>7]+(aD[(s>>7)+1]-aD[s>>7])*(s&127)/128)/128}}if(a7>2)for(let e=0;e<4;e++)av[H+e]=av[bJ+e%a7];U[b5]={u:av,B:H,M:bV,r:bJ,_:a7,A:co,g:b1,U:b7&3,W:bE&1,s:aH,i:b0,K:a3,z:b6}}i();i();let a0=A(),bT=[...Array(a0)].map(A),bS=[...Array(6)].map(ao),u=[],bG=aA;for(let e of bS)u.push(bG),bG+=e;let F=e=>bg.indexOf(bo[u[e]++]),bk=[],bh=[0,0,-1,0,0];for(let f=0;f<a0;f++){let aw=bT[f],ab=aw*B*aQ,ah=[];for(;ah.length<ab;){let aU=F(0);if(aU<54){let cg=m(ab-ah.length,aU+1);for(;cg--;)ah.push(bh)}else{let ad=aU-54,r=0,l;if(ad&1){let a=F(1);r=a==88?254:a==87?253:a==86?252:a==89?86+F(1):a}ah.push([r,ad&2?ad&16?-F(2):F(2):0,ad&4?F(3):-1,ad&8?F(4):0,ad&8?(l=F(5))==89?F(5)*90+F(5):l:0])}}ah.r=aw;bk.push(ah)}let aX=(d,q,o,k=0)=>{if(!d||!d.length||!(d.q&1))return o;let r=d.length;if(q>=d[r-1][0])return d[r-1][1]-k;for(let f=0;f<r-1;f++)if(q>=d[f][0]&&q<=d[f+1][0]){let bz=d[f+1][0]-d[f][0];return(bz?d[f][1]+(d[f+1][1]-d[f][1])*(q-d[f][0])/bz:d[f][1])-k}return o},cq=(t,q)=>bm(q*.09817477),ck=a=>{let j=a.c,d=j&&j.i,G=d&&d.q&1;a.f++;if(G){if(!a.p&&d.q&2&&d[d.F]&&d[d.c]&&a.f>=d[d.F][0])a.f=d[d.c][0];else if(d.q&4&&d[d.C]&&d[d.D]&&a.f>=d[d.C][0])a.f=d[d.D][0]}if(a.p){if(a.y>0){a.g=n(0,a.g-a.y);if(!a.g)a.e=0}else if(!G)a.e=0}},cn=(a,aS=0,bc=0,cl=0)=>{if(!a.e||!a.c||a.g<=0){a.e=a.t=a.j=a.k=0;return}let j=a.c,b2=j.z&&j.z.q&128,a3=b2?0:aX(j.z,a.f,0,32)*.5,aJ=n(0,a.h+aS+bc+a3);a.aa=j.M/48000*2**((aJ-48)/12);let bA=aX(j.i,a.f,64);if(bA<=0){if(j.i&&j.i.length&&a.f>=j.i[j.i.length-1][0])a.e=0;a.t=a.j=a.k=0;return}let cp=n(0,m(64,a.a+cl));a.t=cp*(a.N??64)*bA*a.g*bQ*b9;a.b=n(-1,m(1,(a.l||0)+aX(j.K,a.f,0,32)/32));a.j=a.t*cos((a.b+1)*.7853982);a.k=a.t*bm((a.b+1)*.7853982)},aC=[...Array(B)].map((K,f)=>({b:br[f]||0,l:br[f]||0,g:32768,N:bW[f]??64,m:0,n:0,j:0,k:0,o:1,af:f})),aB=new Float32Array(65536),_=0,cr=0,ae=.8,bN=0,be=0,bO=0,bf=0,bb=0,b9=2.4/(64*64*64*32768*128*n(1.5,B*.32)**.5),bR=c=>{c.p=1;c.y=c.c?c.c.g||1024:1024},bU=c=>{if(c.c){c.d=0;c.f=-1;c.g=32768;c.p=0;c.e=1;c.o=1;c.ag=c.ah=0}},bL=(c,r,z,a,h,g)=>{let M=U[aN(z)]||c.c;if(!M)return;c.v=r-1;if((h==3||h==5)&&c.e&&c.c){if(z>0){c.f=-1;c.p=0;c.g=32768;if(a<0)c.a=M.A}if(a>=0)c.a=m(64,a);return}c.c=M;c.U=r;c.e=1;c.g=32768;c.p=0;c.f=-1;c.y=M.g||(M.i&&M.i.q&1?0:1024);c.a=a>=0?m(64,a):(z>0||c.a==null||!c.a)?M.A:c.a;c.l=isNaN(M.s)?c.l||0:M.s;c.b=c.l;c.o=1;c.h=c.v;c.d=0;if((c.J||0)<4)c.w=0;if((c.ac||0)<4)c.ab=0;c.m=c.n=0};function*b4(){for(;;){for(let c of aC)c.e=c.j=c.k=c.m=c.n=c.L=c.p=0;let ag=0,a1=0;for(;ag<a9;){let a4=ce[ag];if(a4>=a0||a4==null){ag++;continue}let aJ=bk[a4]||[],aw=aJ.r||64;for(let a8=a1;a8<aw;a8++){a1=0;let aZ=0,bq=0,by=0,au=ag+1,bl=[];for(let c=0;c<B*aQ;c++){let L=aJ[c*aw+a8]||bh;bl.push(L);let r=L[0],z=L[1],a=L[2],h=L[3],g=L[4],b=aC[c%B];if(h==1&&g)b.Z=g;else if(h==2&&g)b.V=g;else if(h==3&&g)b.X=g*.0625;else if(h==4||h==21){if(g&15)b.H=g&15;if(g>>4)b.I=g>>4;b.ad=h==21?.25:1}else if((h==5||h==6||h==10)&&g)b.ae=g;else if(h==17&&g)b.$=g;else if(h==14){let V=g>>4,N=g&15;if(V==1&&N)b.S=N;else if(V==2&&N)b.R=N;else if(V==4){b.J=N;if(N<4)b.w=0}else if(V==7){b.ac=N;if(N<4)b.ab=0}else if(V==14)by=N;}if(h==14&&(g>>4)==1)b.h+=(g&15||b.S||0)*.0625;else if(h==14&&(g>>4)==2)b.h-=(g&15||b.R||0)*.0625;if(r==252)b.e=b.j=b.k=b.L=0;else if(r==253||r==254){bR(b);}else if(r>0){if(h==14&&(g>>4)==13){b.x=g&15||1;b.O=r;b.P=z;b.Q=a}else bL(b,r,z,a,h,g)}else{if(z&&U[z]){b.c=U[z];if(a<0)b.a=U[z].A;if(!isNaN(U[z].s))b.b=b.l=U[z].s}if(a>=0)b.a=m(64,a)}if(h==12)b.a=m(64,g);else if(h==15){if(g>0&&g<32)ba=g;else if(g>31)$=g}else if(h==22){if(g>0)ba=g}else if(h==20&&g>31)$=g;else if(h==11){au=m(a9-1,g);aZ=1}else if(h==13){aZ=1;bq=g}}for(let Q=0;Q<ba*(by+1);Q++){for(let c=0;c<B*aQ;c++){let b=aC[c%B],L=bl[c],h=L[3],g=L[4];if(b.x&&Q==b.x){bL(b,b.O,b.P,b.Q,h,g);b.x=0}let az=g||b.ae||0,ak=az>>4,ac=az&15,bD=(h==5||h==6||h==10)&&(ak==15&&ac||ac==15&&ak),aK=g||(h==1?b.Z:b.V)||0,bC=(h==1||h==2)&&aK>223;if(!Q){if(bC){let y=aK&15;b.h+=(h==1?1:-1)*(aK>239?y:y*.25)*.0625}if(bD){if(ak==15)b.a=n(0,b.a-ac);else if(ac==15)b.a=m(64,b.a+ak)}if(h==16){let ax=g||b.Y||0,aj=ax>>4,ai=ax&15;if(aj==15)b.b=m(1,b.b+(ai||0)/64);else if(ai==15)b.b=n(-1,b.b-(aj||0)/64);b.l=b.b}}if(Q){if(h==20&&g<32)$=g<16?n(32,$-g):m(255,$+g-16);if((h==1||h==2)&&!bC)b.h+=(h==1?1:-1)*aK*.0625;else if(h==3||h==5){let j=b.X||0;b.h=b.h<b.v?m(b.v,b.h+j):n(b.v,b.h-j)}if(b.I)b.w=(b.w+b.I)&63;if((h==5||h==6||h==10)&&!bD){if(ak)b.a=m(64,b.a+ak);else if(ac)b.a=n(0,b.a-ac)}if(h==17){let x=g||b.$||0,bK=x&15,P=x>>4;if(bK&&!(Q%bK)&&b.c){bU(b);let l=b.a;b.a=n(0,m(64,P<6?l-[0,1,2,4,8,16][P]:P==6?l*2/3|0:P==7?l>>1:P<9?l:P<14?l+[1,2,4,8,16][P-9]:P==14?l*3/2|0:l*2))}}if(h==16){let ax=g||b.Y||0,aj=ax>>4,ai=ax&15;if(aj&&aj!=15)b.b=m(1,b.b+aj/64);else if(ai&&ai!=15)b.b=n(-1,b.b-ai/64);b.l=b.b}}if(c<B){let aS=h==0&&g?(Q%3==1?g>>4:Q%3==2?g&15:0):0,bc=b.H?cq(b.J||0,b.w||0)*b.H*(b.ad||1)*.0625:0,cm=0;ck(b);if(!b.e)b.j=b.k=0;else cn(b,aS,bc,cm)}}bb+=sr*2.5/$;let bM=am(bb);bb-=bM;for(let j=0;j<bM;j++){let I=0,Y=0;for(let c=0;c<B;c++){let b=aC[c];let a=b;if(a.c&&(a.e||a.m>.0001||a.n>.0001)){a.m+=(a.j-a.m)*.02;a.n+=(a.k-a.n)*.02;let u=a.c,q=u.u,f=a.d|0,aM=f<u.B?q[f]+(q[f+1]-q[f])*(a.d-f):0;I+=aM*a.m;Y+=aM*a.n;a.d+=a.aa*a.o;let x=u.r,a_=u._,cf=u.W;if(a_>2){let d=x+a_;if(cf){if(a.o>0&&a.d>=d){a.d=d-(a.d-d);a.o=-1}else if(a.o<0&&a.d<x){a.d=x+(x-a.d);a.o=1}}else if(a.d>=d)a.d=x+(a.d-x)%a_}else if(a.d>=u.B)a.e=a.m=a.n=a.j=a.k=0}}be=I-bN+.995*be;bN=I;I=be;bf=Y-bO+.995*bf;bO=Y;Y=bf;let a5=n(aN(I),aN(Y));if(a5>ae)ae=a5;else ae+=(a5-ae)*.0001;let bs=ae>.92?.92/ae:1;aB[_++&65535]=bn(I*bs);aB[_++&65535]=bn(Y*bs);if(!(++cr&511))yield}}if(aZ){a1=bq;ag=au-1;break}}ag++}}}let b8=b4();X=t=>{let ch=(t+2048)*2;if(t*2>_||t*2<_-65536)_=t*2;for(;_<ch;)b8.next();let f=t*2&65535;return[aB[f]||0,aB[f+1]||0]};X.T=1696556471;globalThis._F=X}return X(t)})(t)" },
+    14: { mode: "float", rate: 44100, gain: 1.0, code: "z=t*.6,T=z>>18&1,b=z>>17&3,A=I=>(1-z/(1024*I)%1),H=(D,w,L=15)=>t*pow(2,((D>>(4*(z>>w&L))&15)-6.3)/12),W=(I,D,w)=>D>>(4*(I>>w&15))&15,G=(D,w)=>D>>(z>>w&15)&1,n=x=>x===0?0:t*cos(t/x|0)&128,S=p=>p%256/2+16&128,R=x=>W(x,1281299162*(1+(z>>12&31)),5)*8,K=l=>S(99*cbrt(z%(l*1024))),O=S(H(T?0xBE44BB44:0x7C44CC44,13,15)*2)*A(8)/2*G(0xD5D5,13)+S(H(b==0?0x9974:b==1||b==2?0xBB74:0x5952,15,3)/4)/2+((I=x=>R(H(x,17,3)*2)/4)(0x2244)+I(0x9BBC)+I(0x5779)+I(0x2445))+n(W(z>>10,0x21020101,2))%256/5+K(8)*!(z>>13&1)*A(8,1),O/128-1" },
+    15: { mode: "float", rate: 44100, gain: 1.0, code: "i=0,sp=7200,T=t/sp,p=1.4,R=()=>random()-.5,t||(f=[],F=(n,T,s)=>(f[I=i++]??=0,f[J=i++]??=0,f[J]+=f[I]+=(n*T-f[I])*s-f[J]*T,f[J]),H=(n,T,s)=>n-F(n,T,s),N=(n,T,s)=>2**(parseInt(T[n],36)/12+s+.5)*1.4*!isNaN(parseInt(T[n],36)),P=(T,s,I,t=256)=>(f[j=i++]??=0,f[k=i++]??=0,n=N(T,s,I),f[k]+=f[j]+=((n||0)-f[j])/t,n?f[k]:0)),Y=sp*4,D=(n,T=48,s=32,I=.8,a=8,P=.97)=>{f[K=i++]??=Array(Y).fill(0);let r=0;for(let i=0;i<s;++i)r-=f[K][(t+sin(1e8*F(R(),1e-9,1e-5))*Y/T+2*Y)%Y|0]*I+n,f[K][t%Y]=f[K][t%Y]*P+n/s*a;return-r/s},s=T>>7?min(T/4%1*2,1):1,S=1-s,Z=T>>7?min((1+T/4)%2*2,1):1,c1=P(7&T>>3,\"DD99BBGB\",-8),r=P(7&T>>3,\"GGDDFFGF\",-8),h=P(7&T>>3,\"KKLLIIKI\",-8),q=max(abs(1-T/64%2)**12,0),m2=P((T/2&1)+(T/4&14),\"I8I8D3D3H1H1I3H1\",-9-1/6+(T/64&1)),C=n=>tanh(sin(n*PI/2)*(1-cos(T*PI)/2)*(T/4%1)-(n%2-1)*(T/4%1)-20*F(R(),.001,1)),l=P(31&T,\"1 4 B RN I G F8BF G 8 B6 8 4 643\",-8),b=c1/4,M=n=>(H(D(((t/16+512*abs(q)+t%256*(2*t%sp)/2**18)%2-1)*q**.5+tanh(tan(sin(l*PI-n*t/3e5)*PI+PI/3)*sin(l*PI)*2+4*(l%1-.5))*(1-T/2%1/3)**2*n*2+tanh(tan(m2*PI)*(T/4%1/4)-2*abs(2*m2%2-1))*(u=max(1-T%(2-(T>>3&1)),.25),(u*min(4*(1-u),1))**.7)*5*-n+tanh(6*sin((r%2-1)*PI*4/3)+40*F(R(),1e-4,1))*sin(r*PI+PI/4)*-n*(2+sin(t/4e5-n)/2)/3+1.5*sin((2*b%2-1)*PI*4/3)*s*(1-T%1/2)*(1&T)+tanh(sin(b*PI/2)*(1+S**2*4)-sin((b%2-1)*PI*3/2)*max(0,1-2*T%16%(T/2%4>3?4>>(T>>3&1):3)/3)*3)+(2*C(r)+C(c1)+C(r)+C(h)+C(2*c1)/2)/1.5)/4,.004,.9)*s**2*1.5+sin(400/(1+s**.3*8))*S**2*2+tanh(sin(b*PI/2)*max(1-T/2%2,1/8)*16)*s*1.1+H(R(),.9,.7)*(T>>7&&1-T%1)**[12,8,1,8][3&T]*5+s**2*H(R(),.5,1)*abs(1-T/64%2)**6*4)/3+tanh(2*sin(400/(1+Z**.3*2))+F(R(),.4,1)*Z**2*170)*(1-Z)**1.5/3*!(3&T),[-1,1].map(M)" },
+    16: { mode: "float", rate: 48000, gain: 1.0, code: "t||(wsin=(phase)=>(-cos(phase/128*PI)+1)*128-.5,fx=[],dMax=1e6,lpf=lowPassFilter=(a,c)=>(lp_fxii=fxi++,fx[lp_fxii]??=0,fx[lp_fxii]+=(a-fx[lp_fxii])*c),hpf=highPassFilter=(a,c)=>a-lpf(a,c),bpf=bandPassFilter=(a,hc,lc)=>hpf(lpf(a,lc),hc),dly=multiTabDelay=(audio,heads,dw,fbfn=x=>x)=>{dly_fxii=fxi++;fx[dly_fxii]??=Array(dMax).fill(0);dly_wi\t=dt%dMax;dly_feed=audio;dly_out=0;for(let head of heads){dly_ri=(dMax+dt-round(head.t))%dMax;dly_feed+=fx[dly_fxii][dly_ri]*head.fb;dly_out+=fx[dly_fxii][dly_ri]*head.m;}fx[dly_fxii][dly_wi]=fbfn(dly_feed);return audio*(1-dw)+dly_out*dw;}),fxi=0,dt=t,rvrbHeads=[[{t:5e3+wsin(t/300),m:.4,fb:.15},{t:15e3+wsin(t/310),m:.3,fb:.25},{t:25e3+wsin(t/320),m:.2,fb:.35},{t:35e3+wsin(t/330),m:.1,fb:.25}],[{t:10e3+wsin(t/340),m:.4,fb:.15},{t:20e3+wsin(t/350),m:.3,fb:.25},{t:30e3+wsin(t/360),m:.2,fb:.45},{t:40e3+wsin(t/370),m:.1,fb:.35}]],\n\nQ=(\n\nHz=96/60*16384,\nt/=48e3/Hz,\nn=450/Hz*128*2**(3/12),\nvi=63+sin(t/840)*2,\nDl=8192,\nG=(t<2**22),\nE=(t<5373952),\nMel=(N,P,Ar,V,A,B)=>((exp(tanh(sin(sin((t+63+sin(t/V)*6)*PI/256*n*2**P*2**(N[((t-Ar)>>17)%8]/12)))))/3-.4)||0)*min(1,(t-Ar)/1024*A%32*B)*(1-(1*min(1,(t-Ar)/16384*A%2*B))),(Mel([5,9,10,9,5,9,6,6],0,0,700,1,1)+Mel([8,12,13,13,8,12,10,9],0,Dl,900,1,1.2)+Mel([12,15,17,15,12,15,13,13],0,Dl*2,1100,1,1.4)+Mel([13,17,18,17,13,17,18,[18,18,17,15][(t-Dl*3)>>15&3]],0,Dl*3,1200,1,1.6)+Mel(D=[13,17,18,18,13,17,18,18],-2,0,1200,1,0.5)*2.5)*E+(((exp(3*sin(2*tanh(sin((t+vi)*PI/128*n*2**([8,6,5,3,6,5,3,5,-2,,1,3,5,,3,,8,6,5,13,12,8,6,5,5,,1,,6,5,3,1][(t>>15)%32]/12)))))/4-.4)||0)/12-.3)*min(1,abs(asin(sin(t*PI/32768)))*20)/2**(t%2**15/8e3)*(t>2**20)*G+lpf(((exp(sin(atanh(sin((t+vi)*PI/64*(!(-t>>17&3)+1)*n*2**([C=[5,1,8,5],C,C,[13,12,8,5]][t>>15&3][(t>>13)%4]/12)))))/4-.4)||0)*min(1,abs(asin(sin(t*PI/8192)))*2)/2**(t%2**13/2e3),.11)*(t>2**21)*G)*1.3,\n\n[dly(Q,rvrbHeads[0],.65,x=>tanh(bpf(x,.01,.33)/125)*135),dly(Q,rvrbHeads[1],.65,x=>tanh(bpf(x,.01,.33)/125)*135)]" },
+    17: { mode: "float", rate: 36000, gain: 1.0, code: "sr=48e3,\nbpm=170,\ns=(bpm/120/sr),\ntt=t/sr*128*450,\nts=t*s,\n\nt||(\n\tfx=[],\n\tec=[],\n\tbc=[],\n\tdh=[]\n),\n\nfxi=0,\neci=0,\nbci=0,\ndhi=0,\n\nlp=(x,c,r)=>(\n\tf=fx[++fxi]??=[0,0],\n\t(f[0]+=(f[1]+=(x-f[1])*(1-r)-f[0])*c)/(1-r)\n),\n\nhp=(x,c,r)=>x-lp(x,c,r),\n\nbp=(x,h,l,r)=>lp(hp(x,h,r),l,r),\n\nlb=(x,c,v,r)=>x+lp(x,c,r)*v,\n\nhb=(x,c,v,r)=>x+hp(x,c,r)*v,\n\nbb=(x,h,l,v,r)=>x+bp(x,h,l,r)*v,\n\nech=(x,l,s,e=x=>x,d=1,w=1,v=.2)=>(\n\tec[++eci]??=Array(min(l,1e5)).fill(0),\n\tout=x+ec[eci][s|0],\n\tec[eci][t%l]=e(out),\n\t((out-x)*w+x*d)*v\n),\n\nrvrb=(x,c,l,m,e,d=1,w=1,v=.5)=>{o=0;for(i=0;i<c;++i)o+=ech(x,n=l*m**(i/c)|0,(t+(cos(t/48e3/i)**2)*32)%n,e,d,w,v);return o/c},\n\nbtc=(x,c)=>(\n\tB=t,\n\tbc[b=bci++]??=0,\n\tB%(c|0)?bc[b]:bc[b]=x\n),\n\ndth=(x,b)=>(\n\tdh[++dhi]=(x*2**b|0)/2**b\n),\n\ndtn=(x,p,c,f=x=>x,v)=>{o=0;for(i=0;i<c;++i)o+=f(x*p*i);return o/(v?c:1)},\n\nplr=lr=>[1.005,.995][lr],\nslr=lr=>[.1,-.1][lr],\nflr=lr=>[1,-1][lr],\nmlr=lr=>[1.03,.97][lr],\n\nnoi=random()-.5,\nss4=x=>hp((tt*x/256)%1-.5,.01,0),\nss3=x=>(ss4(2**(.3/12)*x)+ss4(x)+ss4(2**(-.3/12)*x))/3,\nss2=x=>(ss3(2**(12/12)*x)+ss3(x)+ss3(2**(-12/12)*x))/3,\nss=(x)=>ss2(x),\nm=2**([0,12,-5,0,12,-7,0,5,-12,0,7,-12,0,-12,0,-12][ts*8&15]/12)*(ts/8<2?1:2**([0,5,-7,7][ts/2&3]/12)),\nb=2**([0,-5,0,-7,0,-12,0,-12][ts*4&7]/12)*(ts/8<2?1:2**([0,5,-7,7][ts/2&3]/12))/2,\nmi=x=>lp(ss(x*m),exp(-ts*8%1*2),.5),\nbi=x=>lp(ss(x*b),exp(-ts*4%1*2),.5),\nk=x=>tanh(sin(100*x*(ts*2%1)**.5)*exp(-ts*2%1*8)*4),\ns=x=>tanh((sin(PI*100*x*(ts*2%1)**.5)+lp(noi,.1,.5)*(ts*2%1)*64)*exp(-ts*2%1*12)*4)*(ts*2&1)/2,\nh=hp(noi,.9,0)*exp(-ts*8%1*4)*'0111'[ts*8&3]*4,\nc=hp(noi,.9,.5)*exp(-ts*4%1*4)*(ts*4&1)*2,\n\nx=lr=>tanh(lp(mi(plr(lr))+bi(plr(lr))*(ts/8>1)+k(plr(lr))*(ts/8>2)+s(plr(lr))*(ts/8>3)+h*(ts/8>4)+c*(ts/8>5)+(mi(plr(lr)*2)+mi(plr(lr)/2))*(ts/8>6)/2,min(1,ts/8),0))*.9,\n\n[0,1].map(lr=>x(lr))" },
+    18: { mode: "float", rate: 32000, gain: 1.0, code: "t||(Z=[],F=[],Bpm=148),X=0,lp=(a,c)=>(Y=X++,Z[Y]??=0,Z[Y]+=(a-Z[Y])*c),hp=(a,c)=>a-lp(a,c),bp=(a,h,l)=>hp(lp(a,l),h),lb=(a,c,e)=>a+lp(a,c)*e,\nR=(x,y,z)=>(\n\tC=c++,\n\tF[C]??=Array(y+1|0).fill(0),\n\tF[C][_=T%y|0]*=z,\n\tF[C][_]+=bp(x,.003,.7)||0),\nc=0,\nT=t,\nt*=Bpm/36e4,\nS=((t>>9)&1)*5,\np=K=>T*11/85*2**((K+S-7)/12),r=(j,x)=>x+1&&((j*1.002**x%1)+(j/1.002**x%1)-1)*.8**x+r(j+1e7*sin(x)**2,x-1)||0,reverb=(I,D,K)=>R(R(R(R(R(I,D,1/(1+K)),D/2,1/(1+K*2)),D/3,1/(1+K*3)),D/4,1/(1+K*4)),D/5,1/(1+K*5)),\nM=reverb(((p(((parseInt(\"f7hatfharefvhaqj\"[t/2&15],36)||-\"0097\"[t/64&3])-4))/16+sin(t*PI)/9)%2-1)*(1-t/2%1),45*48000/Bpm,1.2)/3,\nB=t<256?0:lp((p(-\"5597\"[t/64&3]-4)/16%2-1),.1)*(1-t/8%1)*.5,\ntanh(M+B)" },
 };
 
 let beatWorkletReady = null;
@@ -663,26 +574,41 @@ function initBeatWorklet() {
         function makeBeatFn(code) {
             const norm = code.replace(/\\bt\\s*\\|\\|\\s*\\(\\s*\`([\\s\\S]*?)\`\\s*\\)/g, "t || ($1)");
             const sandbox = \`
+                const globalThis = {};
                 let tuning, EDO, filtCutBuf, filtResBuf, combAPBuf, btf, rv, cCA, note, itrp,
-                    lp, hp, comb_ap, reverb, chorus, soft, adsr, osc, R, tr, bass, synth1,
-                    ch1, ch2, ch3, ch4, ch5, synth2, saw, synth_1, counter, BPM, T, I,
-                    S2_ar, S2_t, TYPE, y, i, count, modulo, out, out_2, diff_i, del_i,
-                    _a, _d, _ad, p, q, r, s, u, v, w, x, z, a, b, c, d, e, f, g, h, k, l, m, n, o;
+                    lp, hp, bp, lb, hb, bb, comb_ap, reverb, chorus, soft, adsr, osc, R, tr, bass, synth1,
+                    ch1, ch2, ch3, ch4, ch5, synth2, saw, synth_1, counter, BPM, Bpm, T, I, X, Y, Z, C, F,
+                    S, M, B, S2_ar, S2_t, TYPE, y, i, j, k, l, m, n, o, p, q, r, s, u, v, w, x, z,
+                    a, b, c, d, e, f, g, h, count, modulo, out, out_2, diff_i, del_i, _a, _d, _ad,
+                    n1, n2, tu, tt, _, â, _m1, $m1, _m2, $m2, $1m2, _h, _sh, _ch, _gh, _C, N, ti, T1,
+                    si, fm, V1, V2, ec, ec1, ec2, ec3, ec4, ec5, ec6, ec7, ec8, ñ, ñ1, ñ2, ñ3, ñ4,
+                    ñ5, ñ6, ñ7, ñ8, m1, m2, sh, ch, gh, fx, fxi, clip, hpf, lpf, bpf, bbf, dlay, mix,
+                    presets, dpcm, chrd, bpm, sr, spb, sec, ts, swg, gain, not, seq, rhm, rhb, snc,
+                    grc, prog, kProg, rProg, nProg, aProg, mProg, lProg, cProg, bProg, mel, mel2,
+                    bas, chrN, arp, pul, tri, noi, dmc, fmw, kik, rim, drm, ch_00, ch_01, ch_02,
+                    ch_03, ch_04, ch_05, ch_06, ch_07, ch_08, π, pi, τ, tau, buf, dlyfxi, dt, fxii,
+                    cosp, mu, wsin, dMax, dly, multiTapDelay, dly_fxii, dly_wi, dly_feed, dly_out,
+                    pos, i0, i1, dly_ri, sli, slifxi, slide, sli_fxii, noteOn, speed, tune, text,
+                    letters, morseBits, mLen, supersaw, str, bm, sR, sPB, tn, edo, ms, gS, gP,
+                    nf, lprfx, lprfxi, lpr, lpr_fxii, rh, ma, mb, mc, a1, c1, a2, a3, b1, b2, p1,
+                    p2, p3, s1, s2, ds, ud, sc, sp, H, P, D, K, O, W, G, A, Q, Hz, vi, Dl, Mel,
+                    rvrbHeads, bc, dh, eci, bci, dhi, ech, rvrb, btc, dth, dtn, plr, slr, flr, mlr,
+                    ss4, ss3, ss2, ss, mi, bi;
                 return function(t) {
                     return (\n\` + norm + \`\n);
                 };
             \`;
             return new Function(
-                "sin","cos","tan","tanh","sinh","cosh","asin","acos","atan","atan2",
+                "sin","cos","tan","tanh","sinh","cosh","asin","acos","atan","atanh","atan2",
                 "abs","floor","ceil","round","trunc","sign","min","max","sqrt","cbrt",
-                "pow","exp","log","log2","log10","PI","E","random",
+                "pow","exp","log","log2","log10","PI","E","SQRT2","LN2","LN10","random","imul",
                 sandbox
             )(
                 Math.sin, Math.cos, Math.tan, Math.tanh, Math.sinh, Math.cosh,
-                Math.asin, Math.acos, Math.atan, Math.atan2, Math.abs, Math.floor,
+                Math.asin, Math.acos, Math.atan, Math.atanh, Math.atan2, Math.abs, Math.floor,
                 Math.ceil, Math.round, Math.trunc, Math.sign, Math.min, Math.max,
                 Math.sqrt, Math.cbrt, Math.pow, Math.exp, Math.log, Math.log2,
-                Math.log10, Math.PI, Math.E, Math.random
+                Math.log10, Math.PI, Math.E, Math.SQRT2, Math.LN2, Math.LN10, Math.random, Math.imul
             );
         }
     `;
@@ -862,6 +788,10 @@ function startBeat(config) {
     });
 }
 
+["pointerdown", "keydown"].forEach((type) => window.addEventListener(type, () => {
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}));
+
 function stopBeat() {
     beatFn = null;
     if (beatNode) {
@@ -958,7 +888,7 @@ function hideGameplayUI() {
 function titleScreen() {
     GAME_STATE = "TITLE";
     stopStopwatch();
-	stopBeat();
+	startBeat(WORLD_BEATS[0]);
     clearLevel();
     hideGameplayUI();
     clearMenuUI();
@@ -2903,7 +2833,7 @@ function loadNextLevel() {
 	}
     clearLevel();
     
-    let endOfCurrentWorld = currentWorld * LEVELS_PER_WORLD;
+    let endOfCurrentWorld = currentWorld === 18 ? levels.length : currentWorld * LEVELS_PER_WORLD;
     
     if (level >= endOfCurrentWorld) {
         stopStopwatch();
@@ -9854,6 +9784,1318 @@ function W14L9() {
     addCannon(1, 4, "R", 1200, 5.5, 0);
     addCannon(18, 10, "L", 1200, 5.5, 600);
     levelText.setText("14-F");
+}
+
+function W15L1() {
+    let map = [
+        "####################",
+        "#A.......XX.......E#",
+        "#..###...XX...#.#..#",
+        "#..#K#...XX...#.#..#",
+        "#..#.#...XX...#.#..#",
+        "#..#.#...XX...#.#..#",
+        "#........XX........#",
+        "#P.......XX.......LD",
+        "#........XX........#",
+        "#..#.#...XX...#.#..#",
+        "#..#.#...XX...#.#..#",
+        "#..#F#...XX...#.#..#",
+        "#..###...XX...#.#..#",
+        "#E.......XX.......A#",
+        "####################",
+    ];
+    loadMap(map);
+    addLaser(15, 1, "D", 1600, 650, 0);
+    addWindZone(3, 2, 16, 12, "R", 1.6);
+    levelText.setText("15-1");
+}
+
+function W15L2() {
+    let map = [
+        "####################",
+        "#E...#...XX.......K#",
+        "#..C.#.R.XX...#.##.#",
+        "#....#...XX...#....#",
+        "####.####XXX########",
+        "#........##.#......#",
+        "#........##.#......#",
+        "#P...A...##.#..G..LD",
+        "#........##.#......#",
+        "#........##.#......#",
+        "####.####XXX########",
+        "#....#...XX........#",
+        "#..F.#.U.XX...#.##.#",
+        "#A...#...XX...#G..E#",
+        "####################",
+    ];
+    loadMap(map);
+    addCannon(18, 5, "L", 1300, 4.8, 450);
+    addCannon(18, 9, "L", 1300, 4.8, 900);
+    addWindZone(2, 4, 8, 10, "D", 1.6);
+    addWindZone(12, 4, 18, 10, "U", 2.0);
+    levelText.setText("15-2");
+}
+
+function W15L3() {
+    let map = [
+        "####################",
+        "#1...4...##...5...2#",
+        "#....4...##...5....#",
+        "####X#...##...#X####",
+        "#A.......##.......G#",
+        "#........##........#",
+        "#..####..##..####66#",
+        "#P.#KG#..##..#E#T6LD",
+        "#..####..##..####66#",
+        "#........##........#",
+        "#G.......##.......A#",
+        "####6#...##...#X####",
+        "#....5...##...4....#",
+        "#3...5...##...4...H#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("C", [{ c: 7, r: 1 }, { c: 7, r: 13 }], 3.2);
+    addWindZone(6, 1, 13, 13, "L", 2.0);
+    levelText.setText("15-3");
+}
+
+function W15L4() {
+    let map = [
+        "####################",
+        "#.......XXXX.......#",
+        "#..###..XXXX..###..#",
+        "#..#............#..#",
+        "#..X...######...X..#",
+        "#..X...#....#...X..#",
+        "#..#####.S..#.######",
+        "#P.#...X....#...#..D",
+        "######.#....#.###..#",
+        "#..X...######...#..#",
+        "#..X...X....X...#..#",
+        "#..#...X....X...#..#",
+        "#..##############..#",
+        "#.........XX.......#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addTrackObstacle("X", [{ c: 2, r: 1 }, { c: 17, r: 1 }], 3.6);
+    addTrackObstacle("X", [
+        { c: 6, r: 3 }, { c: 7, r: 3 }, { c: 8, r: 3 }, { c: 9, r: 3 }, { c: 10, r: 3 },
+        { c: 11, r: 3 }, { c: 12, r: 3 }, { c: 13, r: 3 }, { c: 13, r: 4 }, { c: 13, r: 5 },
+        { c: 13, r: 6 }, { c: 13, r: 7 }, { c: 13, r: 8 }, { c: 13, r: 9 }, { c: 13, r: 10 },
+        { c: 12, r: 10 }, { c: 11, r: 10 }, { c: 10, r: 10 }, { c: 9, r: 10 }, { c: 8, r: 10 },
+        { c: 7, r: 10 }, { c: 6, r: 10 }, { c: 6, r: 9 }, { c: 6, r: 8 }, { c: 6, r: 7 },
+        { c: 6, r: 6 }, { c: 6, r: 5 }, { c: 6, r: 4 }, { c: 6, r: 3 }
+    ], 2.0);
+    addCannon(1, 6, "R", 1250, 5.0, 0);
+    addWindZone(1, 1, 18, 3, "D", 1.0);
+    addWindZone(1, 11, 18, 13, "U", 1.0);
+    levelText.setText("15-4");
+}
+
+function W15L5() {
+    let map = [
+        "####################",
+        "#....#...F....#...K#",
+        "#....#........#....#",
+        "#..###.##.###.###..#",
+        "#..X..........#.X..#",
+        "#..X...##.###.#.X..#",
+        "#..#...#....#.#.####",
+        "#P.A..E#R..U#.#G#.LD",
+        "#..#...#....#.###..#",
+        "#..X...###.##...X..#",
+        "#..X............X..#",
+        "######.###.##.###..#",
+        "#...E#........#....#",
+        "#G...#...S....#...A#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(200);
+    addLaser(9, 1, "D", 1450, 550, 0);
+    addLaser(10, 13, "U", 1450, 550, 725);
+    addWindZone(3, 1, 6, 13, "U", 2.0);
+    addWindZone(13, 1, 16, 13, "D", 2.0);
+    levelText.setText("15-5");
+}
+
+function W15L6() {
+    let map = [
+        "####################",
+        "#....#...XX.3.#....#",
+        "#....#...XX...#...K#",
+        "####.#...XX...#.####",
+        "#...1#...XX...#....#",
+        "#..XXXX..XX..XXXX..#",
+        "#.....4......5.....#",
+        "#P....4......5....LD",
+        "#.....4......5.....#",
+        "#..XXXX..XX..XXXX..#",
+        "#....#...XX...#....#",
+        "####.#...XX...#.####",
+        "#....#...XX...#....#",
+        "#....#...XX.2.#....#",
+        "####################",
+    ];
+    loadMap(map);
+    addHazardWall(0.5);
+    addCannon(18, 4, "L", 1200, 5.4, 0);
+    addCannon(18, 10, "L", 1200, 5.4, 600);
+    addWindZone(3, 6, 16, 8, "L", 2.0);
+    levelText.setText("15-6");
+}
+
+function W15L7() {
+    let map = [
+        "####################",
+        "#1...#...E........2#",
+        "#..C.#.............#",
+        "####X###X..X###5####",
+        "#.......X##X.......#",
+        "#.......X##X.......#",
+        "#.......X##X.......#",
+        "#P...A..X##X...C..LD",
+        "#.......X##X.......#",
+        "#.......X##X.......#",
+        "#.......X##X.......#",
+        "####6###X..X########",
+        "#K...#........6..VE#",
+        "#....#...A....4...3#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("X", [{ c: 4, r: 6 }, { c: 4, r: 7 }, { c: 4, r: 8 }], 2.0);
+    addLaser(18, 2, "L", 2000, 900, 0);
+    addLaser(17, 10, "U", 2000, 900, 0);
+    addWindZone(6, 1, 13, 13, "U", 1.4);
+    levelText.setText("15-7");
+}
+
+function W15L8() {
+    let map = [
+        "####################",
+        "#K..X....#.....F..E#",
+        "#...X....#.........#",
+        "###X###..#.#########",
+        "#........#.#.....#.#",
+        "#..###...#...###.#.#",
+        "#..#V#..###..#Q#.#.#",
+        "#P.A.X..#G#..X.G..LD",
+        "#..###..###..###.#.#",
+        "#........#.......#.#",
+        "#..###...#...###.#.#",
+        "###X###..#..########",
+        "#E..X....#.........#",
+        "#F..X....#........A#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addLaser(10, 13, "U", 1400, 560, 700);
+    addCannon(1, 4, "R", 1250, 5.4, 0);
+    addWindZone(7, 1, 7, 13, "L", 2.6);
+    addWindZone(11, 1, 11, 13, "R", 2.6);
+    addWindZone(16, 1, 16, 13, "D", 2.6);
+    levelText.setText("15-8");
+}
+
+function W15L9() {
+    let map = [
+        "XXXXXXXXXXXXXXXXXXXX",
+        "X1...#...4....#...KX",
+        "X..C.#...4....#E...X",
+        "X..###...5....###..X",
+        "X..XXX...5....XXX..X",
+        "X....M..###...M....X",
+        "X....M..#Q#...M.M.MX",
+        "XP...M..#H#3..M..MLD",
+        "X....M..#E#...M.M.MX",
+        "X....M..###...M....X",
+        "X..XXX...4....XXX..X",
+        "X..###...4....###..X",
+        "X..F.#...5....#...2X",
+        "X...A#...5....#...GX",
+        "XXXXXXXXXXXXXXXXXXXX",
+    ];
+    loadMap(map);
+    addHazardWall(0.3);
+    addTrackObstacle("C", [{ c: 15, r: 12 }, { c: 15, r: 2 }], 3.8);
+    addLaser(7, 1, "D", 1450, 560, 0);
+    addLaser(12, 13, "U", 1450, 560, 725);
+    addCannon(1, 4, "R", 1200, 5.5, 0);
+    addCannon(18, 10, "L", 1200, 5.5, 600);
+    levelText.setText("15-F");
+}
+
+function W16L1() {
+    let map = [
+        "####################",
+        "#...X...C..#...K...#",
+        "#...X...C..#...#...#",
+        "#...X...C..#...#...#",
+        "###.X###C###.###.###",
+        "#...X...C..........#",
+        "#...X...C...XXXX...#",
+        "#P..X...C...X..X..LD",
+        "#...X...C...XXXX...#",
+        "#...X...C..........#",
+        "###.X###C###.###.###",
+        "#...X...C..#...#...#",
+        "#...X...C..#...#...#",
+        "#...X...C..#...F...#",
+        "####################",
+    ];
+    loadMap(map);
+    addHazardWall(0.45);
+    levelText.setText("16-1");
+}
+
+function W16L2() {
+    let map = [
+        "####################",
+        "#..................#",
+        "#..###..####..###..#",
+        "#..#..........#....#",
+        "#..#..........#....#",
+        "#..#...##X#...#....#",
+        "#..#...#H.#...#....#",
+        "#P.....#..#........D",
+        "#..#...#..#...#....#",
+        "#..#...####...#....#",
+        "#..#..........#....#",
+        "#..#..........#....#",
+        "#..###..####..###..#",
+        "#..................#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("X", [{ c: 5, r: 1 }, { c: 5, r: 13 }], 2.8);
+    addTrackObstacle("C", [{ c: 13, r: 13 }, { c: 13, r: 1 }], 2.8);
+    addLaser(8, 1, "D", 1800, 750, 0);
+    addLaser(11, 13, "U", 1800, 750, 900);
+    addCannon(18, 4, "L", 1400, 4.5, 0);
+    addCannon(18, 10, "L", 1400, 4.5, 700);
+    levelText.setText("16-2");
+}
+
+function W16L3() {
+    let map = [
+        "####################",
+        "#...1...4....5...2.#",
+        "#...#...4....5...#.#",
+        "#####...#....#...#.#",
+        "#.......#....#...#.#",
+        "#..###..#....#...#.#",
+        "#..#T#..5....4...6.#",
+        "#P.#A#..5....4...6.D",
+        "#..###..5....4...6.#",
+        "#.......#....#...#.#",
+        "#####...#....#...#.#",
+        "#.3.6...6....6...#.#",
+        "#...5...6....6...#.#",
+        "#...5...6....6...#A#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    setDarkness(190);
+    levelText.setText("16-3");
+}
+
+function W16L4() {
+    let map = [
+        "####################",
+        "#...#...#..X.#..M..#",
+        "#...#...#..X.#...M.#",
+        "#.C.#.C.#..X.#..M..#",
+        "#...#...#..X.#.....#",
+        "#...M...#..X.#..M..#",
+        "#...#...#..X.#...M.#",
+        "#P..M...M..X.M..MSMD",
+        "#...#...#..X.#...M.#",
+        "#...M...#..X.#..M..#",
+        "#...#...#..X.#...M.#",
+        "#.C.#.C.#..X.#..M..#",
+        "#...#...#..X.#.....#",
+        "#...#...#..X.#..M..#",
+        "####################",
+    ];
+    loadMap(map);
+    levelText.setText("16-4");
+}
+
+function W16L5() {
+    let map = [
+        "####################",
+        "#F...#...K...#.X.E.#",
+        "#....#...#.###.X...#",
+        "####X#####...#.#####",
+        "#........#.....#...#",
+        "#..####..#.#####...#",
+        "#..#..#..#..#..#...#",
+        "#P.E..#XX#..#F....LD",
+        "#..#..#..#..#..#...#",
+        "#..####..#..####...#",
+        "#....#...#...#.....#",
+        "####X#...#...#X#####",
+        "#....#...#...#.....#",
+        "#G...#..H#...#....G#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("C", [{ c: 6, r: 4 }, { c: 6, r: 10 }], 2.8);
+    addTrackObstacle("X", [{ c: 12, r: 4 }, { c: 12, r: 5 }, { c: 12, r: 6 }, { c: 12, r: 7 }, { c: 12, r: 8 }, { c: 12, r: 9 }, { c: 12, r: 10 }], 2.0);
+    addTrackObstacle("X", [{ c: 11, r: 7 }, { c: 12, r: 7 }, { c: 13, r: 7 }, { c: 14, r: 7 }, { c: 15, r: 7 }, { c: 16, r: 7 }, { c: 17, r: 7 }, { c: 18, r: 7 }], 2.0);
+    levelText.setText("16-5");
+}
+
+function W16L6() {
+    let map = [
+        "####################",
+        "#.............#....#",
+        "#..###........###..#",
+        "#..#............#..#",
+        "#..#...######...#..#",
+        "#..#...#R...#...#..#",
+        "#..#...#....#...#..#",
+        "#P.#...#....#...#..D",
+        "#..#...#....#...#..#",
+        "#..#...#....#...#..#",
+        "#..#...##..##...#..#",
+        "#..#............#..#",
+        "#..###........###..#",
+        "#....#.............#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.42);
+    addTrackObstacle("C", [{ c: 4, r: 3 }, { c: 5, r: 3 }, { c: 6, r: 3 }, { c: 7, r: 3 }, { c: 8, r: 3 }, { c: 9, r: 3 }, { c: 10, r: 3 }, { c: 11, r: 3 }, { c: 12, r: 3 }, { c: 13, r: 3 }, { c: 14, r: 3 }, { c: 15, r: 3 }], 2.0);
+    addTrackObstacle("X", [{ c: 15, r: 11 }, { c: 14, r: 11 }, { c: 13, r: 11 }, { c: 12, r: 11 }, { c: 11, r: 11 }, { c: 10, r: 11 }, { c: 9, r: 11 }, { c: 8, r: 11 }, { c: 7, r: 11 }, { c: 6, r: 11 }, { c: 5, r: 11 }, { c: 4, r: 11 }], 2.0);
+    addLaser(6, 1, "D", 1700, 680, 0);
+    addLaser(13, 13, "U", 1700, 680, 850);
+    addCannon(9, 13, "U", 1500, 4.0, 0);
+    addCannon(10, 13, "U", 1500, 4.0, 1000);
+    addWindZone(2, 6, 5, 8, "R", 2.4);
+    addWindZone(14, 6, 17, 8, "R", 2.4);
+    levelText.setText("16-6");
+}
+
+function W16L7() {
+    let map = [
+        "####################",
+        "#....U#............#",
+        "#..####......####..#",
+        "#..#..#..M...#..#..#",
+        "#..#..M......#..#.K#",
+        "#..#..#..M...#.M####",
+        "#..#..#......#M.#.##",
+        "#P.M..#..M...#.M..LD",
+        "#..#..#......#M.#.##",
+        "#..#..#..M...#.M####",
+        "#..#..M......#..#..#",
+        "#..#..#..M...#..#..#",
+        "#..####......#.##..#",
+        "#.....#............#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(195);
+    addTrackObstacle("C", [{ c: 2, r: 1 }, { c: 17, r: 1 }], 3.2);
+    addTrackObstacle("C", [{ c: 17, r: 13 }, { c: 2, r: 13 }], 3.2);
+    addCannon(8, 1, "D", 1350, 4.6, 0);
+    addCannon(11, 13, "U", 1350, 4.6, 675);
+    levelText.setText("16-7");
+}
+
+function W16L8() {
+    let map = [
+        "####################",
+        "#A...#....E...#...G#",
+        "#2...#........#....#",
+        "####.#..####..#.####",
+        "#.......#V.#..#....#",
+        "#.......#..#..#....#",
+        "#..###..####..###.4#",
+        "#P.E.#...31...#...4D",
+        "#..###..####..###.4#",
+        "#.......#..#..#....#",
+        "#.......#Q.#..#....#",
+        "######..####..#.####",
+        "#2...#........#....#",
+        "#G.......A....#....#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addLaser(6, 1, "D", 1600, 640, 0);
+    addLaser(13, 13, "U", 1600, 640, 800);
+    addCannon(18, 4, "L", 1300, 4.8, 0);
+    addCannon(18, 10, "L", 1300, 4.8, 650);
+    addWindZone(7, 4, 12, 5, "R", 2.3);
+    addWindZone(7, 9, 12, 10, "L", 2.3);
+    levelText.setText("16-8");
+}
+
+function W16L9() {
+    let map = [
+        "XXXXXXXXXXXXXXXXXXXX",
+        "X...F#...4....#...FX",
+        "X....#...4....#E...X",
+        "X.1###...4....###..X",
+        "X....M........#...MX",
+        "X....#..####..#..M.X",
+        "X....#..#H.#..#.M.MX",
+        "XP......#.....#M.MLD",
+        "X....#..#..#..#.M.MX",
+        "X....#..####..#..M.X",
+        "X....M........#...MX",
+        "X.2###...4....###..X",
+        "X....#...4....#....X",
+        "X...C#...4..E.#...KX",
+        "XXXXXXXXXXXXXXXXXXXX",
+    ];
+    loadMap(map);
+    setDarkness(280);
+    addHazardWall(0.35);
+    addWindZone(6, 4, 13, 4, "R", 2.4);
+    addWindZone(6, 10, 13, 10, "L", 2.4);
+    levelText.setText("16-F");
+}
+
+function W17L1() {
+    let map = [
+        "####################",
+        "#F..X....#.....X..K#",
+        "#...X..#.X.#...X...#",
+        "###.X..#...#...X.###",
+        "#...C..#...#...C...#",
+        "#...C..#...#...C...#",
+        "#..##..#...#...##..#",
+        "#P.....X...X......LD",
+        "#..##..#...#...##..#",
+        "#...C..#...#...C...#",
+        "#...C..#...#...C...#",
+        "###.X..#...#...X.###",
+        "#...X..#.X.#...X...#",
+        "#F..X..Q.#.....X..F#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("C", [{ c: 6, r: 1 }, { c: 6, r: 13 }], 3.6);
+    addTrackObstacle("C", [{ c: 13, r: 13 }, { c: 13, r: 1 }], 3.6);
+    addLaser(9, 1, "D", 1300, 520, 0);
+    levelText.setText("17-1");
+}
+
+function W17L2() {
+    let map = [
+        "####################",
+        "#...X...C.C...X...U#",
+        "#..##..#.###..##...#",
+        "#..#...........#...#",
+        "#..X...#...#...X...#",
+        "#..X...#...#...X...#",
+        "#..#...#...#...#...#",
+        "#P.#...#...#...#...D",
+        "#..#...#...#...#...#",
+        "#..X...#...#...X...#",
+        "#..X...#...#...X...#",
+        "#..#...........#...#",
+        "#..##..###.#..##...#",
+        "#...X...C.C...X...H#",
+        "####################",
+    ];
+    loadMap(map);
+    addTrackObstacle("X", [{ c: 2, r: 1 }, { c: 17, r: 1 }, { c: 17, r: 13 }, { c: 2, r: 13 }], 4.2);
+    addTrackObstacle("X", [{ c: 17, r: 13 }, { c: 2, r: 13 }, { c: 2, r: 1 }, { c: 17, r: 1 }], 4.2);
+    addTrackObstacle("C", [{ c: 5, r: 3 }, { c: 14, r: 3 }], 3.8);
+    addTrackObstacle("C", [{ c: 14, r: 11 }, { c: 5, r: 11 }], 3.8);
+    addLaser(8, 1, "D", 1250, 500, 0);
+    addLaser(10, 13, "U", 1300, 585, 0);
+    addCannon(1, 4, "R", 1100, 5.6, 0);
+    addCannon(18, 10, "L", 1100, 5.6, 550);
+    addCannon(1, 10, "R", 1100, 5.6, 275);
+    addCannon(18, 4, "L", 1100, 5.6, 825);
+    levelText.setText("17-2");
+}
+
+function W17L3() {
+    let map = [
+        "####################",
+        "#1...4...#...5....2#",
+        "#....4...#...5.....#",
+        "####X#...X...#X#####",
+        "#....#...#...#.....#",
+        "#..C.#...#...#.C...#",
+        "#....6...#...4....5#",
+        "#P...6...#...4..V.5D",
+        "#....6...#...4....5#",
+        "#..C.#...#...#.C...#",
+        "#....#...#...#.....#",
+        "####X#...X...#X#####",
+        "#....5...#...6.....#",
+        "#3...5...#...6....1#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    setDarkness(240);
+    addTrackObstacle("C", [{ c: 7, r: 1 }, { c: 7, r: 13 }], 3.6);
+    addTrackObstacle("C", [{ c: 12, r: 13 }, { c: 12, r: 1 }], 3.6);
+    addLaser(3, 1, "D", 1350, 540, 0);
+    addLaser(16, 13, "U", 1350, 540, 675);
+    levelText.setText("17-3");
+}
+
+function W17L4() {
+    let map = [
+        "####################",
+        "#1...4...#...5...2.#",
+        "#....4...M...5.....#",
+        "####M#...#...#M#####",
+        "#........#.........#",
+        "#...M..##.##..M....#",
+        "#......#...#.......#",
+        "#P..M..6.R.4..M...6D",
+        "#......#...#.......#",
+        "#...M..##.##..M....#",
+        "#........#.........#",
+        "####M#...#...#M#####",
+        "#....5...M...4.....#",
+        "#3...5...#...4...H.#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(240);
+    addTrackObstacle("X", [{ c: 6, r: 2 }, { c: 6, r: 12 }], 3.6);
+    addTrackObstacle("X", [{ c: 13, r: 12 }, { c: 13, r: 2 }], 3.6);
+    addCannon(18, 4, "L", 1150, 5.5, 0);
+    addCannon(18, 10, "L", 1150, 5.5, 575);
+    levelText.setText("17-4");
+}
+
+function W17L5() {
+    let map = [
+        "####################",
+        "#K..F#...E...#...A.#",
+        "#....#.......#.....#",
+        "####X###...###X#####",
+        "#........#.........#",
+        "#..###...#...###...#",
+        "#..#F#...#...#Q#...#",
+        "#P...#...G...#.E..LD",
+        "#..###...#...###...#",
+        "#........#.........#",
+        "#..###...#...###...#",
+        "####X###...###X#####",
+        "#G...#.......#...F.#",
+        "#F...#...A...#...H.#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(135);
+    addTrackObstacle("C", [{ c: 5, r: 1 }, { c: 5, r: 13 }], 4.0);
+    addTrackObstacle("C", [{ c: 14, r: 13 }, { c: 14, r: 1 }], 4.0);
+    addTrackObstacle("X", [{ c: 6, r: 4 }, { c: 13, r: 4 }], 3.6);
+    addLaser(9, 1, "D", 1250, 500, 0);
+    addLaser(10, 13, "U", 1250, 500, 625);
+    levelText.setText("17-5");
+}
+
+function W17L6() {
+    let map = [
+        "####################",
+        "#...X....XX....X...#",
+        "#..##....XX....##..#",
+        "#..#.....XX.....#..#",
+        "#..#...######...#..#",
+        "#..X...X....X...X..#",
+        "#..................#",
+        "#P.....X.T..X......D",
+        "#..................#",
+        "#..X...X....X...X..#",
+        "#..#...######...#..#",
+        "#..#.....XX.....#..#",
+        "#..##....XX....##..#",
+        "#...X....XX....X...#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.2);
+    addLaser(5, 1, "D", 1200, 480, 0);
+    addLaser(14, 13, "U", 1200, 480, 600);
+    addLaser(1, 6, "R", 1400, 520, 300);
+    addWindZone(2, 5, 7, 9, "L", 3.4);
+    addWindZone(11, 5, 16, 9, "L", 3.3);
+    addWindZone(6, 1, 8, 4, "D", 3.0);
+    addWindZone(6, 10, 8, 13, "U", 3.0);
+    levelText.setText("17-6");
+}
+
+function W17L7() {
+    let map = [
+        "####################",
+        "#F..#....M....X...U#",
+        "#...#....M....#....#",
+        "###M###..X..###M####",
+        "#........X.#.......#",
+        "#..C...##.##.......#",
+        "#......#...#.......#",
+        "#P..M..X.H.#..M....D",
+        "#......#...#.......#",
+        "#..C...##.##.......#",
+        "#........X.#.......#",
+        "###M###..X..###M####",
+        "#...#....M....#....#",
+        "#F..#....M....X...Q#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(160);
+    addTrackObstacle("X", [{ c: 4, r: 1 }, { c: 4, r: 13 }], 4.1);
+    addTrackObstacle("X", [{ c: 15, r: 13 }, { c: 15, r: 1 }], 4.1);
+    addTrackObstacle("C", [{ c: 6, r: 4 }, { c: 13, r: 4 }], 3.8);
+    addTrackObstacle("C", [{ c: 13, r: 10 }, { c: 6, r: 10 }], 3.8);
+    addLaser(8, 1, "D", 1250, 500, 0);
+    addLaser(11, 13, "U", 1250, 500, 625);
+    addCannon(1, 5, "R", 1050, 5.9, 0);
+    addCannon(18, 9, "L", 1050, 5.9, 525);
+    addCannon(18, 5, "L", 1100, 5.7, 250);
+    addCannon(1, 9, "R", 1100, 5.7, 750);
+    levelText.setText("17-7");
+}
+
+function W17L8() {
+    let map = [
+        "####################",
+        "#A..X....#.....X..E#",
+        "#...X....#.....X...#",
+        "###X###..#..###X####",
+        "#........#.........#",
+        "#..###...#...###...#",
+        "#..#V#...#...#S#...#",
+        "#P.G.#...E...#.A...D",
+        "#..###...#...###...#",
+        "#........#.........#",
+        "#..###...#...###...#",
+        "###X###..#..###X####",
+        "#E..X....#.....X...#",
+        "#G..X....#.....X..A#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addTrackObstacle("C", [{ c: 5, r: 1 }, { c: 5, r: 13 }], 4.2);
+    addTrackObstacle("C", [{ c: 14, r: 13 }, { c: 14, r: 1 }], 4.2);
+    addLaser(7, 1, "D", 1150, 460, 0);
+    addLaser(12, 13, "U", 1150, 460, 575);
+    addLaser(18, 7, "L", 1350, 500, 875);
+    addCannon(18, 4, "L", 1000, 6.0, 0);
+    addCannon(1, 10, "R", 1000, 6.0, 500);
+    addCannon(10, 1, "D", 1100, 5.6, 250);
+    addCannon(9, 13, "U", 1100, 5.6, 750);
+    addWindZone(2, 4, 8, 5, "L", 3.4);
+    addWindZone(2, 9, 8, 10, "R", 3.4);
+    addWindZone(11, 4, 17, 5, "D", 3.2);
+    addWindZone(11, 9, 17, 10, "U", 3.2);
+    levelText.setText("17-8");
+}
+
+function W17L9() {
+    let map = [
+        "XXXXXXXXXXXXXXXXXXXX",
+        "X1..F#...4...#...K.X",
+        "X..C.#...4...#E....X",
+        "X..###...5...#.#...X",
+        "X..XXX...5...XXX...X",
+        "X....M..###..M.....X",
+        "X....M..#Q#..M...M.X",
+        "XP...M..#H#3.M..M6LD",
+        "X....M..#G#..M...M.X",
+        "X....M..###..M.....X",
+        "X..XXX...4...XXX...X",
+        "X..###...4...###...X",
+        "X..F.#...5...#...2.X",
+        "X...A#...5...#...G.X",
+        "XXXXXXXXXXXXXXXXXXXX",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.15);
+    addTrackObstacle("C", [{ c: 15, r: 12 }, { c: 15, r: 2 }], 4.2);
+    addTrackObstacle("X", [{ c: 6, r: 4 }, { c: 13, r: 4 }], 3.8);
+    addTrackObstacle("X", [{ c: 13, r: 10 }, { c: 6, r: 10 }], 3.8);
+    addLaser(7, 1, "D", 1200, 480, 0);
+    addCannon(1, 4, "R", 1000, 6.2, 0);
+    addCannon(18, 10, "L", 1000, 6.2, 500);
+    levelText.setText("17-F");
+}
+
+function W18L1() {
+    let map = [
+        "XXXXXXXXXXXXXXXXXXXX",
+        "X.....X...........XX",
+        "X.....X....XX.....XX",
+        "X.....X...........XX",
+        "X..U..XX..........XX",
+        "X.....XX....X.....XX",
+        "X.....XX....X.....XX",
+        "XP..........X.....LD",
+        "X.....XX....X.....XX",
+        "X.....XX....X.....XX",
+        "X.....XX..........XX",
+        "X.....X...........XX",
+        "X.....X....XX.....XX",
+        "X.....X...........XX",
+        "XXXXXXXXXXXXXXXXXXXX",
+    ];
+    loadMap(map);
+    addTrackObstacle("C", [{ c: 3, r: 2 }, { c: 3, r: 12 }], 3.8);
+    addTrackObstacle("C", [{ c: 12, r: 12 }, { c: 12, r: 2 }], 3.8);
+    addLaser(9, 1, "D", 1400, 560, 0);
+    addLaser(15, 13, "U", 1400, 560, 700);
+    addCannon(16, 4, "L", 1100, 5.5, 0);
+    addCannon(16, 10, "L", 1100, 5.5, 550);
+    levelText.setText("18-1");
+}
+
+function W18L2() {
+    let map = [
+        "####################",
+        "#....#.......#.....#",
+        "#....#.......#.....#",
+        "#....#.......#.....#",
+        "#....#.......#.....#",
+        "#..................#",
+        "#..................#",
+        "#P.................D",
+        "#..................#",
+        "#..................#",
+        "#....#.......#.....#",
+        "#....#.......#.....#",
+        "#....#.......#.....#",
+        "#....#.......#.S...#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.5);
+    addTrackObstacle("C", [{ c: 2, r: 2 }, { c: 17, r: 2 }], 4.0);
+    addTrackObstacle("C", [{ c: 17, r: 12 }, { c: 2, r: 12 }], 4.0);
+    addLaser(7, 1, "D", 1300, 520, 0);
+    addLaser(12, 13, "U", 1300, 520, 650);
+    addCannon(18, 5, "L", 1150, 5.4, 0);
+    addCannon(18, 9, "L", 1150, 5.4, 575);
+    addWindZone(6, 5, 13, 9, "L", 2.6);
+    levelText.setText("18-2");
+}
+
+function W18L3() {
+    let map = [
+        "####################",
+        "#......#....#......#",
+        "#......#....#......#",
+        "#......#....#.K....#",
+        "#......#....#......#",
+        "#......X....X......#",
+        "#......X....X......#",
+        "#P.....X....X.....LD",
+        "#......X....X......#",
+        "#......X....X......#",
+        "#......#....#......#",
+        "#......#....#......#",
+        "#......#....#......#",
+        "#......#..F.#......#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(185);
+    addTrackObstacle("X", [{ c: 8, r: 2 }, { c: 8, r: 12 }], 3.8);
+    addTrackObstacle("X", [{ c: 11, r: 12 }, { c: 11, r: 2 }], 3.8);
+    addLaser(4, 1, "D", 1350, 540, 0);
+    addLaser(15, 13, "U", 1350, 540, 675);
+    addCannon(1, 5, "R", 1200, 5.2, 0);
+    addCannon(18, 9, "L", 1200, 5.2, 600);
+    levelText.setText("18-3");
+}
+
+function W18L4() {
+    let map = [
+        "####################",
+        "#1...4...5....#...2#",
+        "#....4...5....#....#",
+        "#....#...#....#....#",
+        "#....#...#....#....#",
+        "#....4...5....#....#",
+        "#....4...5....#....#",
+        "#P...#...#....#...6D",
+        "#....#...#....#....#",
+        "#....5...4....#....#",
+        "#....5...4....#....#",
+        "#....#...#....#....#",
+        "#....#...#....#....#",
+        "#3...5...4....#...1#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.4);
+    addTrackObstacle("C", [{ c: 3, r: 2 }, { c: 3, r: 12 }], 4.0);
+    addTrackObstacle("C", [{ c: 16, r: 12 }, { c: 16, r: 2 }], 4.0);
+    addLaser(7, 1, "D", 1250, 500, 0);
+    addLaser(11, 13, "U", 1250, 500, 625);
+    addCannon(18, 4, "L", 1100, 5.6, 0);
+    addCannon(18, 10, "L", 1100, 5.6, 550);
+    levelText.setText("18-4");
+}
+
+function W18L5() {
+    let map = [
+        "####################",
+        "#....Q....R...#....#",
+        "#.............#....#",
+        "#####.........#....#",
+        "#.............#...S#",
+        "#.............#...U#",
+        "#.............#....#",
+        "#P............#....D",
+        "#.............#....#",
+        "#.............#....#",
+        "#.............#....#",
+        "#####.........#....#",
+        "#.............#....#",
+        "#.............#...T#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(165);
+    addTrackObstacle("C", [{ c: 3, r: 2 }, { c: 3, r: 12 }], 4.2);
+    addTrackObstacle("C", [{ c: 12, r: 12 }, { c: 12, r: 2 }], 4.2);
+    addLaser(7, 1, "D", 1200, 480, 0);
+    addLaser(10, 13, "U", 1200, 480, 600);
+    addCannon(1, 4, "R", 1050, 5.8, 0);
+    addCannon(1, 10, "R", 1050, 5.8, 525);
+    levelText.setText("18-5");
+}
+
+function W18L6() {
+    let map = [
+        "####################",
+        "#X..............X..#",
+        "#X..............X..#",
+        "#X..............X..#",
+        "#X......C.......X..#",
+        "#X..............X..#",
+        "#X..............X..#",
+        "#P..............X..D",
+        "#X..............X..#",
+        "#X..............X..#",
+        "#X......C.......X..#",
+        "#X..............X..#",
+        "#X..............X..#",
+        "#X......H.......X..#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.5);
+    addTrackObstacle("C", [{ c: 9, r: 2 }, { c: 9, r: 12 }], 4.5);
+    addLaser(13, 1, "D", 1150, 460, 0);
+    addLaser(5, 13, "U", 1150, 460, 575);
+    addCannon(18, 4, "L", 950, 6.0, 0);
+    addCannon(18, 10, "L", 950, 6.0, 475);
+    addWindZone(3, 2, 15, 12, "L", 3.2);
+    levelText.setText("18-6");
+}
+
+function W18L7() {
+    let map = [
+        "####################",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#P.................D",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#.................S#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(150);
+    addTrackObstacle("C", [{ c: 2, r: 2 }, { c: 17, r: 2 }], 4.4);
+    addTrackObstacle("C", [{ c: 17, r: 12 }, { c: 2, r: 12 }], 4.4);
+    addLaser(5, 1, "D", 1200, 480, 0);
+    addLaser(8, 13, "U", 1200, 480, 300);
+    addLaser(11, 1, "D", 1200, 480, 600);
+    addLaser(14, 13, "U", 1200, 480, 900);
+    addCannon(1, 5, "R", 1000, 6.0, 0);
+    addCannon(18, 9, "L", 1000, 6.0, 500);
+    levelText.setText("18-7");
+}
+
+function W18L8() {
+    let map = [
+        "####################",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..........C.......#",
+        "#..................#",
+        "#..................#",
+        "#P.................D",
+        "#..................#",
+        "#..................#",
+        "#..........C.......#",
+        "#..................#",
+        "#..........H.......#",
+        "#..................#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.4);
+    addTrackObstacle("C", [{ c: 3, r: 2 }, { c: 3, r: 12 }], 4.2);
+    addTrackObstacle("C", [{ c: 16, r: 12 }, { c: 16, r: 2 }], 4.2);
+    addLaser(6, 1, "D", 1100, 440, 0);
+    addLaser(9, 13, "U", 1100, 440, 275);
+    addLaser(12, 1, "D", 1100, 440, 550);
+    addLaser(15, 13, "U", 1100, 440, 825);
+    addCannon(18, 4, "L", 900, 6.2, 0);
+    addCannon(18, 10, "L", 900, 6.2, 450);
+    addWindZone(5, 1, 14, 13, "L", 3.0);
+    levelText.setText("18-8");
+}
+
+function W18L9() {
+    let map = [
+        "####################",
+        "#.......#..........#",
+        "#.......#..........#",
+        "#.......#....K.....#",
+        "#.......#..........#",
+        "#.......#..........#",
+        "#.......#..........#",
+        "#P......#.........LD",
+        "#.......#..........#",
+        "#.......#..........#",
+        "#.......#..........#",
+        "#.......#..........#",
+        "#.......#..........#",
+        "#.......#.......F..#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(175);
+    addTrackObstacle("C", [{ c: 5, r: 2 }, { c: 5, r: 12 }], 4.2);
+    addTrackObstacle("C", [{ c: 10, r: 12 }, { c: 10, r: 2 }], 4.2);
+    addTrackObstacle("C", [{ c: 15, r: 2 }, { c: 15, r: 12 }], 4.2);
+    addLaser(3, 1, "D", 1200, 480, 0);
+    addLaser(13, 13, "U", 1200, 480, 600);
+    addCannon(18, 4, "L", 1050, 5.8, 0);
+    addCannon(18, 10, "L", 1050, 5.8, 525);
+    levelText.setText("18-9");
+}
+
+function W18L10() {
+    let map = [
+        "####################",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#P...#.....#......UD",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#..T....#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.45);
+    addTrackObstacle("C", [{ c: 3, r: 2 }, { c: 3, r: 12 }], 4.4);
+    addTrackObstacle("C", [{ c: 8, r: 12 }, { c: 8, r: 2 }], 4.4);
+    addTrackObstacle("C", [{ c: 13, r: 2 }, { c: 13, r: 12 }], 4.4);
+    addLaser(16, 1, "D", 1100, 440, 0);
+    addLaser(17, 13, "U", 1100, 440, 550);
+    addCannon(18, 4, "L", 950, 6.0, 0);
+    addCannon(18, 10, "L", 950, 6.0, 475);
+    addWindZone(1, 2, 17, 12, "L", 2.8);
+    levelText.setText("18-10");
+}
+
+function W18L11() {
+    let map = [
+        "####################",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#......XXXXXX......#",
+        "#P.....X....X......D",
+        "#......X....X......#",
+        "#......XXXXXX......#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#...U..............#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(205);
+    addTrackObstacle("C", [{ c: 2, r: 2 }, { c: 17, r: 2 }, { c: 17, r: 12 }, { c: 2, r: 12 }], 4.6);
+    addTrackObstacle("C", [{ c: 17, r: 12 }, { c: 2, r: 12 }, { c: 2, r: 2 }, { c: 17, r: 2 }], 4.6);
+    addTrackObstacle("C", [{ c: 4, r: 4 }, { c: 15, r: 4 }, { c: 15, r: 10 }, { c: 4, r: 10 }], 4.2);
+    addTrackObstacle("C", [{ c: 15, r: 10 }, { c: 4, r: 10 }, { c: 4, r: 4 }, { c: 15, r: 4 }], 4.2);
+    addLaser(9, 1, "D", 1150, 460, 0);
+    addLaser(10, 13, "U", 1150, 460, 575);
+    addCannon(1, 5, "R", 1000, 6.0, 0);
+    addCannon(18, 9, "L", 1000, 6.0, 500);
+    levelText.setText("18-11");
+}
+
+function W18L12() {
+    let map = [
+        "####################",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#P.................D",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#...........H......#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.35);
+    addTrackObstacle("C", [{ c: 3, r: 2 }, { c: 3, r: 12 }], 4.6);
+    addTrackObstacle("C", [{ c: 7, r: 12 }, { c: 7, r: 2 }], 4.6);
+    addTrackObstacle("C", [{ c: 11, r: 2 }, { c: 11, r: 12 }], 4.6);
+    addTrackObstacle("C", [{ c: 15, r: 12 }, { c: 15, r: 2 }], 4.6);
+    addLaser(5, 1, "D", 1050, 420, 0);
+    addLaser(13, 13, "U", 1050, 420, 525);
+    addCannon(18, 3, "L", 850, 6.4, 0);
+    addCannon(18, 11, "L", 850, 6.4, 425);
+    addWindZone(2, 1, 17, 13, "L", 3.1);
+    levelText.setText("18-12");
+}
+
+function W18L13() {
+    let map = [
+        "####################",
+        "#...#...X..........#",
+        "#...#...X..........#",
+        "#...#...X..........#",
+        "#...#...X..........#",
+        "#...#...X..........#",
+        "#...#...X..........#",
+        "#P..#...X..........D",
+        "#...#...X..........#",
+        "#...#...X..........#",
+        "#...#...X..........#",
+        "#...#...X..........#",
+        "#...#...X..........#",
+        "#...#...X......S...#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(205);
+    addTrackObstacle("C", [{ c: 2, r: 2 }, { c: 2, r: 12 }], 4.4);
+    addTrackObstacle("C", [{ c: 6, r: 12 }, { c: 6, r: 2 }], 4.4);
+    addTrackObstacle("C", [{ c: 10, r: 2 }, { c: 10, r: 12 }], 4.4);
+    addTrackObstacle("C", [{ c: 14, r: 12 }, { c: 14, r: 2 }], 4.4);
+    addLaser(17, 1, "D", 1100, 440, 0);
+    addCannon(18, 4, "L", 950, 6.2, 0);
+    addCannon(18, 10, "L", 950, 6.2, 475);
+    levelText.setText("18-13");
+}
+
+function W18L14() {
+    let map = [
+        "####################",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#P...#.....#.......D",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#.......#",
+        "#....#.....#..T....#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.45);
+    addTrackObstacle("C", [{ c: 3, r: 2 }, { c: 3, r: 12 }], 4.4);
+    addTrackObstacle("C", [{ c: 8, r: 12 }, { c: 8, r: 2 }], 4.4);
+    addTrackObstacle("C", [{ c: 13, r: 2 }, { c: 13, r: 12 }], 4.4);
+    addLaser(16, 1, "D", 1100, 440, 0);
+    addLaser(17, 13, "U", 1100, 440, 550);
+    addCannon(18, 4, "L", 950, 6.0, 0);
+    addCannon(18, 10, "L", 950, 6.0, 475);
+    addWindZone(1, 2, 17, 12, "L", 2.8);
+    levelText.setText("18-14");
+}
+
+function W18L15() {
+    let map = [
+        "####################",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "#P..X...X...X......D",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "#...X...X...X......#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(165);
+    addTrackObstacle("C", [{ c: 2, r: 2 }, { c: 2, r: 12 }], 4.6);
+    addTrackObstacle("C", [{ c: 6, r: 12 }, { c: 6, r: 2 }], 4.6);
+    addTrackObstacle("C", [{ c: 10, r: 2 }, { c: 10, r: 12 }], 4.6);
+    addTrackObstacle("C", [{ c: 14, r: 12 }, { c: 14, r: 2 }], 4.6);
+    addLaser(17, 1, "D", 1050, 420, 0);
+    addCannon(18, 3, "L", 900, 6.4, 0);
+    addCannon(18, 7, "L", 900, 6.4, 300);
+    addCannon(18, 11, "L", 900, 6.4, 600);
+    addWindZone(4, 1, 15, 13, "L", 2.6);
+    levelText.setText("18-15");
+}
+
+function W18L16() {
+    let map = [
+        "####################",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#P.................D",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#..................#",
+        "#.................S#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.35);
+    addTrackObstacle("C", [{ c: 3, r: 2 }, { c: 3, r: 12 }], 4.8);
+    addTrackObstacle("C", [{ c: 6, r: 12 }, { c: 6, r: 2 }], 4.8);
+    addTrackObstacle("C", [{ c: 9, r: 2 }, { c: 9, r: 12 }], 4.8);
+    addTrackObstacle("C", [{ c: 12, r: 12 }, { c: 12, r: 2 }], 4.8);
+    addTrackObstacle("C", [{ c: 15, r: 2 }, { c: 15, r: 12 }], 4.8);
+    addLaser(4, 1, "D", 1000, 400, 0);
+    addLaser(10, 13, "U", 1000, 400, 500);
+    addLaser(16, 1, "D", 1000, 400, 250);
+    addCannon(18, 3, "L", 850, 6.6, 0);
+    addCannon(18, 7, "L", 850, 6.6, 280);
+    addCannon(18, 11, "L", 850, 6.6, 560);
+    addWindZone(2, 1, 17, 13, "L", 3.3);
+    levelText.setText("18-16");
+}
+
+function W18L17() {
+    let map = [
+        "####################",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#P..X...C..........D",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C......U...#",
+        "####################",
+    ];
+    loadMap(map);
+    setDarkness(165);
+    addTrackObstacle("C", [{ c: 2, r: 2 }, { c: 2, r: 12 }], 4.8);
+    addTrackObstacle("C", [{ c: 6, r: 12 }, { c: 6, r: 2 }], 4.8);
+    addTrackObstacle("C", [{ c: 10, r: 2 }, { c: 10, r: 12 }], 4.8);
+    addTrackObstacle("C", [{ c: 14, r: 12 }, { c: 14, r: 2 }], 4.8);
+    addLaser(17, 1, "D", 1000, 400, 0);
+    addCannon(18, 3, "L", 850, 6.6, 0);
+    addCannon(18, 7, "L", 850, 6.6, 280);
+    addCannon(18, 11, "L", 850, 6.6, 560);
+    addWindZone(1, 2, 17, 12, "L", 2.9);
+    levelText.setText("18-17");
+}
+
+function W18L18() {
+    let map = [
+        "####################",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#P..X...C..........D",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C..........#",
+        "#...X...C......T...#",
+        "####################",
+    ];
+    loadMap(map);
+    setIceFloor(true);
+    addHazardWall(0.35);
+    addTrackObstacle("C", [{ c: 2, r: 2 }, { c: 2, r: 12 }], 5.0);
+    addTrackObstacle("C", [{ c: 6, r: 12 }, { c: 6, r: 2 }], 5.0);
+    addTrackObstacle("C", [{ c: 10, r: 2 }, { c: 10, r: 12 }], 5.0);
+    addTrackObstacle("C", [{ c: 14, r: 12 }, { c: 14, r: 2 }], 5.0);
+    addLaser(17, 1, "D", 950, 380, 0);
+    addCannon(18, 3, "L", 800, 6.8, 0);
+    addCannon(18, 7, "L", 800, 6.8, 260);
+    addCannon(18, 11, "L", 800, 6.8, 520);
+    addWindZone(1, 2, 17, 12, "L", 3.1);
+    levelText.setText("18-F");
 }
 
 main();
