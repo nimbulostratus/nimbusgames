@@ -5,6 +5,24 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Nimbus Games</title>
     <style>
+        :root {
+            --bg: #f5f5f7;
+            --card: #ffffff;
+            --border: #e2e2e8;
+            --text: #18181b;
+            --muted: #71717a;
+            --shadow: rgba(0, 0, 0, 0.06);
+        }
+
+        body.dark {
+            --bg: #121215;
+            --card: #1c1c21;
+            --border: #2e2e36;
+            --text: #f4f4f5;
+            --muted: #a1a1aa;
+            --shadow: rgba(0, 0, 0, 0.35);
+        }
+
         * {
             box-sizing: border-box;
             margin: 0;
@@ -12,135 +30,193 @@
         }
 
         body {
-            background-color: #121212
-            color: #e6ddd5;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
             min-height: 100vh;
             display: flex;
             flex-direction: column;
             align-items: center;
-            padding: 64px 20px;
+            justify-content: center;
+            padding: 32px 20px;
+            transition: background 0.2s, color 0.2s;
         }
 
-        header {
-            text-align: center;
-            margin-bottom: 52px;
+        /* Top-right Settings Gear Button */
+        .settings-wrap {
+            position: fixed;
+            top: 18px;
+            right: 18px;
+        }
+
+        .gear-btn {
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            border: 2px solid var(--border);
+            background: var(--card);
+            color: var(--text);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 2px 8px var(--shadow);
+            transition: transform 0.2s, border-color 0.2s;
+        }
+
+        .settings-menu {
+            position: absolute;
+            top: 48px;
+            right: 0;
+            background: var(--card);
+            border: 2px solid var(--border);
+            border-radius: 12px;
+            padding: 10px;
+            min-width: 155px;
+            box-shadow: 0 8px 20px var(--shadow);
+            display: none;
+        }
+
+        .settings-menu.open {
+            display: block;
+        }
+
+        .theme-btn {
+            width: 100%;
+            padding: 8px 10px;
+            border: none;
+            border-radius: 8px;
+            background: transparent;
+            color: var(--text);
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .theme-btn:hover {
+            background: var(--bg);
         }
 
         .logo {
-            font-size: 36px;
+            font-size: 42px;
             font-weight: 900;
             letter-spacing: -1.5px;
-            color: #111;
+            margin-bottom: 36px;
             user-select: none;
         }
 
-        .logo span {
-            color: #d97724;
+        .logo .blue {
+            color: #38bdf8;
         }
 
-        .tagline {
-            margin-top: 8px;
-            font-size: 15px;
-            color: #666;
-        }
-
-        .grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(260px, 300px));
-            gap: 24px;
-            justify-content: center;
-            width: 100%;
-            max-width: 960px;
+        .logo .orange {
+            color: #fb923c;
         }
 
         .card {
-            background: #ffffff;
-            border: 2px solid #e5e5ea;
-            border-radius: 18px;
-            padding: 28px 24px;
+            width: 240px;
+            background: var(--card);
+            border: 2px solid var(--border);
+            border-radius: 20px;
+            padding: 24px 20px;
             text-decoration: none;
             color: inherit;
             display: flex;
             flex-direction: column;
             align-items: center;
-            text-align: center;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
-            transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
-                        box-shadow 0.16s ease,
-                        border-color 0.16s ease;
+            box-shadow: 0 6px 18px var(--shadow);
+            transition: transform 0.16s ease, box-shadow 0.16s ease;
         }
 
         .card:hover {
-            transform: translateY(-5px) scale(1.015);
-            box-shadow: 0 12px 24px rgba(0, 0, 0, 0.09);
-            border-color: #c8c8d0;
+			background-color: #5c85cc;
+			color: black;
         }
 
-        .card:active {
-            transform: translateY(-1px) scale(0.99);
-        }
-
-        .icon-wrap {
-            width: 88px;
-            height: 88px;
-            border-radius: 20px;
-            background: #a0522d; /* Sienna canyon theme */
+        .icon {
+            width: 84px;
+            height: 84px;
+            border-radius: 18px;
+            background: #a0522d;
             display: flex;
             align-items: center;
             justify-content: center;
-            margin-bottom: 18px;
-            box-shadow: inset 0 -4px 0 rgba(0, 0, 0, 0.2);
+            margin-bottom: 14px;
             overflow: hidden;
         }
 
-        .card-title {
-            font-size: 21px;
+        .title {
+            font-size: 20px;
             font-weight: 800;
-            letter-spacing: -0.4px;
-            color: #111;
-        }
-
-        .card-desc {
-            margin-top: 6px;
-            font-size: 14px;
-            color: #666;
-            line-height: 1.4;
         }
     </style>
 </head>
 <body>
 
-    <header>
-        <div class="logo">nimbus<span>games</span></div>
-        <p class="tagline">Web Games by Nimbulostratus</p>
-    </header>
+    <div class="settings-wrap">
+        <button class="gear-btn" id="gearBtn" aria-label="Settings">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+        </button>
+        <div class="settings-menu" id="settingsMenu">
+            <button class="theme-btn" id="themeToggle">
+                <span>Theme</span>
+                <span id="themeLabel">Light</span>
+            </button>
+        </div>
+    </div>
 
-    <main class="grid">
-        <!-- CUBE DASH CARD -->
-        <a class="card" href="cube-dash.html">
-            <div class="icon-wrap">
-                <!-- Custom Cube Dash SVG Icon -->
-                <svg width="88" height="88" viewBox="0 0 88 88" xmlns="http://w3.org">
-                    <!-- Wall border -->
-                    <rect x="0" y="0" width="88" height="10" fill="#8b4513"/>
-                    <rect x="0" y="78" width="88" height="10" fill="#8b4513"/>
-                    <!-- Exit Door -->
-                    <rect x="74" y="26" width="14" height="36" rx="2" fill="#d2691e"/>
-                    <!-- Red Obstacle -->
-                    <rect x="52" y="16" width="12" height="22" rx="2" fill="#dc143c"/>
-                    <circle cx="58" cy="60" r="7" fill="#dc143c"/>
-                    <!-- Dash Trail -->
-                    <rect x="14" y="37" width="18" height="14" rx="2" fill="rgba(255,255,255,0.28)"/>
-                    <rect x="22" y="37" width="14" height="14" rx="2" fill="rgba(255,255,255,0.55)"/>
-                    <!-- Player Cube -->
-                    <rect x="28" y="35" width="18" height="18" rx="3" fill="#cd853f" stroke="#ffe4b5" stroke-width="2"/>
-                </svg>
-            </div>
-            <div class="card-title">Cube Dash</div>
-            <p class="card-desc"></p>
-        </a>
-    </main>
+    <div class="logo">
+        <span class="blue">nimbus</span><span class="orange">games</span>
+    </div>
+
+    <a class="card" href="cube-dash.html">
+        <div class="icon">
+            <svg width="84" height="84" viewBox="0 0 84 84" xmlns="http://w3.org">
+                <rect x="0" y="0" width="84" height="10" fill="#8b4513"/>
+                <rect x="0" y="74" width="84" height="10" fill="#8b4513"/>
+                <rect x="70" y="25" width="14" height="34" rx="2" fill="#d2691e"/>
+                <rect x="50" y="15" width="11" height="20" rx="2" fill="#dc143c"/>
+                <circle cx="55.5" cy="57" r="6.5" fill="#dc143c"/>
+                <rect x="14" y="35" width="16" height="14" rx="2" fill="rgba(255,255,255,0.3)"/>
+                <rect x="26" y="33" width="18" height="18" rx="3" fill="#cd853f" stroke="#ffe4b5" stroke-width="2"/>
+            </svg>
+        </div>
+        <div class="title">Cube Dash</div>
+    </a>
+
+    <script>
+        const gearBtn = document.getElementById("gearBtn");
+        const menu = document.getElementById("settingsMenu");
+        const toggle = document.getElementById("themeToggle");
+        const label = document.getElementById("themeLabel");
+
+        function applyTheme(dark) {
+            document.body.classList.toggle("dark", dark);
+            label.textContent = dark ? "Dark" : "Light";
+            localStorage.setItem("site_darkMode", dark ? "1" : "0");
+        }
+
+        applyTheme(localStorage.getItem("site_darkMode") === "1");
+
+        gearBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            menu.classList.toggle("open");
+        });
+
+        toggle.addEventListener("click", () => {
+            applyTheme(!document.body.classList.contains("dark"));
+        });
+
+        window.addEventListener("click", (e) => {
+            if (!menu.contains(e.target)) menu.classList.remove("open");
+        });
+    </script>
 
 </body>
 </html>
